@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-import type HttpBackend from "matrix-mock-request";
+import type HttpBackend from "../test-utils/HttpBackend";
 import * as utils from "../test-utils/test-utils";
-import { type IStoredClientOpts, MatrixClient } from "../../src/client";
+import { type IPublicRoomsChunkRoom, type IStoredClientOpts, MatrixClient } from "../../src/client";
 import { MatrixEvent } from "../../src/models/event";
 import {
     Filter,
@@ -32,7 +32,6 @@ import { TestClient } from "../TestClient";
 import { THREAD_RELATION_TYPE } from "../../src/models/thread";
 import { type IFilterDefinition } from "../../src/filter";
 import { type ISearchResults } from "../../src/@types/search";
-import { type IStore } from "../../src/store";
 import { SetPresence } from "../../src/sync";
 import { KnownMembership } from "../../src/@types/membership";
 
@@ -52,7 +51,7 @@ describe("MatrixClient", function () {
         const store = new MemoryStore();
 
         const testClient = new TestClient(userId, "aliceDevice", accessToken, undefined, {
-            store: store as IStore,
+            store: store,
             identityServer: {
                 getAccessToken: () => Promise.resolve(identityAccessToken),
             },
@@ -134,7 +133,9 @@ describe("MatrixClient", function () {
                 function (error) {
                     expect(error.httpStatus).toEqual(400);
                     expect(error.errcode).toEqual("M_SNAFU");
-                    expect(error.message).toEqual("MatrixError: [400] broken");
+                    expect(error.message).toEqual(
+                        "MatrixError: [400] broken (http://alice.localhost.test.server/_matrix/media/v3/upload?filename=hi.txt)",
+                    );
                 },
             );
 
@@ -347,6 +348,7 @@ describe("MatrixClient", function () {
             expect((await prom).room_id).toBe(roomId);
         });
 
+        // eslint-disable-next-line @vitest/expect-expect
         it("should no-op if you've already knocked a room", function () {
             const room = new Room(roomId, client, userId);
 
@@ -380,23 +382,16 @@ describe("MatrixClient", function () {
                 [
                     403,
                     { errcode: "M_FORBIDDEN", error: "You don't have permission to knock" },
-                    "[M_FORBIDDEN: MatrixError: [403] You don't have permission to knock]",
+                    "MatrixError: [403] You don't have permission to knock",
                 ],
-                [
-                    500,
-                    { errcode: "INTERNAL_SERVER_ERROR" },
-                    "[INTERNAL_SERVER_ERROR: MatrixError: [500] Unknown message]",
-                ],
+                [500, { errcode: "INTERNAL_SERVER_ERROR" }, "MatrixError: [500] Unknown message"],
             ];
 
             it.each(testCases)("should handle %s error", async (code, { errcode, error }, snapshot) => {
                 httpBackend.when("POST", "/knock/" + encodeURIComponent(roomId)).respond(code, { errcode, error });
 
                 const prom = client.knockRoom(roomId);
-                await Promise.all([
-                    httpBackend.flushAllExpected(),
-                    expect(prom).rejects.toMatchInlineSnapshot(snapshot),
-                ]);
+                await Promise.all([httpBackend.flushAllExpected(), expect(prom).rejects.toThrow(snapshot)]);
             });
         });
     });
@@ -1198,7 +1193,7 @@ describe("MatrixClient", function () {
     describe("logout", () => {
         it("should abort pending requests when called with stopClient=true", async () => {
             httpBackend.when("POST", "/logout").respond(200, {});
-            const fn = jest.fn();
+            const fn = vi.fn();
             client.http.request(Method.Get, "/test").catch(fn);
             client.logout(true);
             await httpBackend.flush(undefined);
@@ -1326,7 +1321,7 @@ describe("MatrixClient", function () {
         });
 
         afterEach(() => {
-            jest.useRealTimers();
+            vi.useRealTimers();
         });
 
         it("should always fetch capabilities and then cache", async () => {
@@ -1397,6 +1392,7 @@ describe("MatrixClient", function () {
     });
 
     describe("publicRooms", () => {
+        // eslint-disable-next-line @vitest/expect-expect
         it("should use GET request if no server or filter is specified", () => {
             httpBackend.when("GET", "/publicRooms").respond(200, {});
             client.publicRooms({});
@@ -1423,6 +1419,20 @@ describe("MatrixClient", function () {
                 .respond(200, {});
             client.publicRooms({ filter: { generic_search_term: "foobar" } });
             return httpBackend.flushAllExpected();
+        });
+
+        it("should return knock_restricted rooms", async () => {
+            const room: IPublicRoomsChunkRoom = {
+                room_id: "!room:example.org",
+                world_readable: false,
+                guest_can_join: false,
+                num_joined_members: 1,
+                join_rule: JoinRule.KnockRestricted,
+            };
+            httpBackend.when("GET", "/publicRooms").respond(200, { chunk: [room] });
+
+            const [res] = await Promise.all([client.publicRooms({}), httpBackend.flushAllExpected()]);
+            expect(res.chunk[0].join_rule).toBe(JoinRule.KnockRestricted);
         });
     });
 
@@ -1556,7 +1566,9 @@ describe("MatrixClient", function () {
 
             const prom = client.setPowerLevel("!room_id:server", userId, 42);
             await Promise.all([
-                expect(prom).rejects.toMatchInlineSnapshot(`[ERR_DERP: MatrixError: [500] Unknown message]`),
+                expect(prom).rejects.toMatchInlineSnapshot(
+                    `[ERR_DERP: MatrixError: [500] Unknown message (http://alice.localhost.test.server/_matrix/client/v3/rooms/!room_id%3Aserver/state/m.room.power_levels/)]`,
+                ),
                 httpBackend.flushAllExpected(),
             ]);
         });
@@ -1585,7 +1597,7 @@ describe("MatrixClient", function () {
 
     describe("setSyncPresence", () => {
         it("should pass calls through to the underlying sync api", () => {
-            const setPresence = jest.fn();
+            const setPresence = vi.fn();
             // @ts-ignore
             client.syncApi = { setPresence };
             client.setSyncPresence(SetPresence.Unavailable);
@@ -1594,6 +1606,7 @@ describe("MatrixClient", function () {
     });
 
     describe("sendTyping", () => {
+        // eslint-disable-next-line @vitest/expect-expect
         it("should bail early for guests", async () => {
             client.setGuest(true);
             await client.sendTyping("!room:server", true, 100);
@@ -1736,24 +1749,39 @@ describe("MatrixClient", function () {
         const roomId = "!foo:bar";
         const encodedRoomId = encodeURIComponent(roomId);
 
+        const commonFields: RoomSummary = {
+            room_id: roomId,
+            name: "My Room",
+            avatar_url: "",
+            topic: "My room topic",
+            world_readable: false,
+            guest_can_join: false,
+            num_joined_members: 1,
+            room_type: "",
+            join_rule: JoinRule.Knock,
+            membership: "leave",
+            canonical_alias: "#my-room:bar",
+        };
+
+        /** What the stable endpoint returns: the room version and encryption under their spec names. */
         const roomSummary: RoomSummary = {
-            "room_id": roomId,
-            "name": "My Room",
-            "avatar_url": "",
-            "topic": "My room topic",
-            "world_readable": false,
-            "guest_can_join": false,
-            "num_joined_members": 1,
-            "room_type": "",
-            "join_rule": JoinRule.Public,
-            "membership": "leave",
+            ...commonFields,
+            room_version: "6",
+            encryption: "algo",
+            allowed_room_ids: ["!space:bar"],
+        };
+
+        /** What older Synapse returns from the initial version of MSC3266: the prefixed fields only. */
+        const unstableRoomSummary: RoomSummary = {
+            ...commonFields,
             "im.nheko.summary.room_version": "6",
             "im.nheko.summary.encryption": "algo",
         };
 
+        const stablePrefix = "/_matrix/client/v1/";
+        const stableSuffix = `room_summary/${encodedRoomId}`;
         const prefix = "/_matrix/client/unstable/im.nheko.summary/";
         const suffix = `summary/${encodedRoomId}`;
-        const deprecatedSuffix = `rooms/${encodedRoomId}/summary`;
 
         const errorUnrecogStatus = 404;
         const errorUnrecogBody = {
@@ -1767,32 +1795,86 @@ describe("MatrixClient", function () {
             error: "Invalid request",
         };
 
-        it("should respond with a valid room summary object", () => {
-            httpBackend.when("GET", prefix + suffix).respond(200, roomSummary);
+        const errorNotFoundStatus = 404;
+        const errorNotFoundBody = {
+            errcode: "M_NOT_FOUND",
+            error: "Room not found",
+        };
 
-            const prom = client.getRoomSummary(roomId).then((response) => {
-                expect(response).toEqual(roomSummary);
-            });
+        /**
+         * Stub the (cached) `/versions` lookup that `getRoomSummary` makes to pick an endpoint.
+         * MSC3266 was stabilised in Matrix 1.15, so a v1.14 server only has the unstable endpoint.
+         */
+        function expectVersions(versions: string[], unstableFeatures: Record<string, boolean> = {}): void {
+            httpBackend
+                .when("GET", "/_matrix/client/versions")
+                .respond(200, { versions, unstable_features: unstableFeatures });
+        }
 
-            httpBackend.flush("");
-            return prom;
+        it("should respond with a valid room summary object", async () => {
+            expectVersions(["v1.14", "v1.15"]);
+            httpBackend
+                .when("GET", stablePrefix + stableSuffix)
+                .check((req) => {
+                    expect(new URL(req.path).searchParams.getAll("via")).toEqual(["server1", "server2"]);
+                })
+                .respond(200, roomSummary);
+
+            await Promise.all([
+                expect(client.getRoomSummary(roomId, ["server1", "server2"])).resolves.toEqual(roomSummary),
+                httpBackend.flushAllExpected(),
+            ]);
         });
 
-        it("should allow fallback to the deprecated endpoint", () => {
-            httpBackend.when("GET", prefix + suffix).respond(errorUnrecogStatus, errorUnrecogBody);
-            httpBackend.when("GET", prefix + deprecatedSuffix).respond(200, roomSummary);
+        it("should use the stable endpoint when only the unstable feature is advertised", async () => {
+            expectVersions(["v1.14"], { "org.matrix.msc3266": true });
+            httpBackend.when("GET", stablePrefix + stableSuffix).respond(200, roomSummary);
 
-            const prom = client.getRoomSummary(roomId).then((response) => {
-                expect(response).toEqual(roomSummary);
-            });
-
-            httpBackend.flush("");
-            return prom;
+            await Promise.all([
+                expect(client.getRoomSummary(roomId)).resolves.toEqual(roomSummary),
+                httpBackend.flushAllExpected(),
+            ]);
         });
 
-        it("should respond to unsupported path with error", () => {
+        it("should use the unstable endpoint when neither is advertised", async () => {
+            expectVersions(["v1.14"]);
+            httpBackend
+                .when("GET", prefix + suffix)
+                .check((req) => {
+                    expect(new URL(req.path).searchParams.getAll("via")).toEqual(["server1"]);
+                })
+                .respond(200, unstableRoomSummary);
+
+            await Promise.all([
+                expect(client.getRoomSummary(roomId, ["server1"])).resolves.toEqual(unstableRoomSummary),
+                httpBackend.flushAllExpected(),
+            ]);
+            // The stable endpoint must not have been tried; an unmatched request would show up here.
+            httpBackend.verifyNoOutstandingRequests();
+        });
+
+        it("should not fall back when the room is not found", async () => {
+            expectVersions(["v1.15"]);
+            httpBackend.when("GET", stablePrefix + stableSuffix).respond(errorNotFoundStatus, errorNotFoundBody);
+
+            const prom = client.getRoomSummary(roomId).then(
+                function (response) {
+                    throw Error("request not failed");
+                },
+                function (error) {
+                    expect(error.httpStatus).toEqual(errorNotFoundStatus);
+                    expect(error.errcode).toEqual(errorNotFoundBody.errcode);
+                },
+            );
+
+            await Promise.all([prom, httpBackend.flushAllExpected()]);
+            // If the unstable endpoint had been tried, it would show up here.
+            httpBackend.verifyNoOutstandingRequests();
+        });
+
+        it("should respond to unsupported path with error", async () => {
+            expectVersions(["v1.14"]);
             httpBackend.when("GET", prefix + suffix).respond(errorUnrecogStatus, errorUnrecogBody);
-            httpBackend.when("GET", prefix + deprecatedSuffix).respond(errorUnrecogStatus, errorUnrecogBody);
 
             const prom = client.getRoomSummary(roomId).then(
                 function (response) {
@@ -1801,16 +1883,19 @@ describe("MatrixClient", function () {
                 function (error) {
                     expect(error.httpStatus).toEqual(errorUnrecogStatus);
                     expect(error.errcode).toEqual(errorUnrecogBody.errcode);
-                    expect(error.message).toEqual(`MatrixError: [${errorUnrecogStatus}] ${errorUnrecogBody.error}`);
+                    expect(error.message).toEqual(
+                        `MatrixError: [${errorUnrecogStatus}] ${errorUnrecogBody.error} (http://alice.localhost.test.server/_matrix/client/unstable/im.nheko.summary/summary/!foo%3Abar)`,
+                    );
                 },
             );
 
-            httpBackend.flush("");
-            return prom;
+            await Promise.all([prom, httpBackend.flushAllExpected()]);
         });
 
-        it("should respond to invalid path arguments with error", () => {
-            httpBackend.when("GET", prefix).respond(errorBadreqStatus, errorBadreqBody);
+        it("should respond to invalid path arguments with error", async () => {
+            expectVersions(["v1.15"]);
+            // M_UNKNOWN rather than M_UNRECOGNIZED, so no fallback fires.
+            httpBackend.when("GET", stablePrefix + "room_summary/").respond(errorBadreqStatus, errorBadreqBody);
 
             const prom = client.getRoomSummary("notAroom").then(
                 function (response) {
@@ -1819,12 +1904,13 @@ describe("MatrixClient", function () {
                 function (error) {
                     expect(error.httpStatus).toEqual(errorBadreqStatus);
                     expect(error.errcode).toEqual(errorBadreqBody.errcode);
-                    expect(error.message).toEqual(`MatrixError: [${errorBadreqStatus}] ${errorBadreqBody.error}`);
+                    expect(error.message).toEqual(
+                        `MatrixError: [${errorBadreqStatus}] ${errorBadreqBody.error} (http://alice.localhost.test.server/_matrix/client/v1/room_summary/notAroom)`,
+                    );
                 },
             );
 
-            httpBackend.flush("");
-            return prom;
+            await Promise.all([prom, httpBackend.flushAllExpected()]);
         });
     });
 
@@ -1851,11 +1937,12 @@ describe("MatrixClient", function () {
     });
 
     describe("setRoomMutePushRule", () => {
+        // eslint-disable-next-line @vitest/expect-expect
         it("should set room push rule to muted", async () => {
             const roomId = "!roomId:server";
             const client = new MatrixClient({
                 baseUrl: "http://localhost",
-                fetchFn: httpBackend.fetchFn as typeof globalThis.fetch,
+                fetchFn: httpBackend.fetchFn,
             });
             client.pushRules = {
                 global: {

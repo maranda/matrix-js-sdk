@@ -14,8 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-import { Direction, type MatrixClient, MatrixEvent, Room } from "../../../src";
-import type { MockedObject } from "jest-mock";
+import { type MockedObject } from "vitest";
+
+import { Direction, EventType, type MatrixClient, MatrixEvent, Room } from "../../../src";
 
 const CREATOR_USER_ID = "@creator:example.org";
 const MODERATOR_USER_ID = "@moderator:example.org";
@@ -23,9 +24,9 @@ const MODERATOR_USER_ID = "@moderator:example.org";
 describe("Room", () => {
     function createMockClient(): MatrixClient {
         return {
-            supportsThreads: jest.fn().mockReturnValue(true),
-            decryptEventIfNeeded: jest.fn().mockReturnThis(),
-            getUserId: jest.fn().mockReturnValue(CREATOR_USER_ID),
+            supportsThreads: vi.fn().mockReturnValue(true),
+            decryptEventIfNeeded: vi.fn().mockReturnThis(),
+            getUserId: vi.fn().mockReturnValue(CREATOR_USER_ID),
         } as unknown as MockedObject<MatrixClient>;
     }
 
@@ -129,6 +130,7 @@ describe("Room", () => {
             }
         }
 
+        // eslint-disable-next-line @vitest/expect-expect
         it("should apply on ban", async () => {
             const { room, messageEvents } = await setupRoom(true);
             const banEvent = createRedactOnMembershipChange(CREATOR_USER_ID, MODERATOR_USER_ID, "ban");
@@ -137,6 +139,7 @@ describe("Room", () => {
             expectRedacted(messageEvents, room, true);
         });
 
+        // eslint-disable-next-line @vitest/expect-expect
         it("should apply on kick", async () => {
             const { room, messageEvents } = await setupRoom(true);
             const kickEvent = createRedactOnMembershipChange(CREATOR_USER_ID, MODERATOR_USER_ID, "leave");
@@ -145,6 +148,7 @@ describe("Room", () => {
             expectRedacted(messageEvents, room, true);
         });
 
+        // eslint-disable-next-line @vitest/expect-expect
         it("should not apply if the user doesn't have permission to redact", async () => {
             const { room, messageEvents } = await setupRoom(false); // difference from other tests here
             const banEvent = createRedactOnMembershipChange(CREATOR_USER_ID, MODERATOR_USER_ID, "ban");
@@ -153,6 +157,7 @@ describe("Room", () => {
             expectRedacted(messageEvents, room, false);
         });
 
+        // eslint-disable-next-line @vitest/expect-expect
         it("should not apply to self-leaves", async () => {
             const { room, messageEvents } = await setupRoom(true);
             const leaveEvent = createRedactOnMembershipChange(CREATOR_USER_ID, CREATOR_USER_ID, "leave");
@@ -161,6 +166,7 @@ describe("Room", () => {
             expectRedacted(messageEvents, room, false);
         });
 
+        // eslint-disable-next-line @vitest/expect-expect
         it("should not apply to invites", async () => {
             const { room, messageEvents } = await setupRoom(true);
             const leaveEvent = createRedactOnMembershipChange(CREATOR_USER_ID, CREATOR_USER_ID, "invite");
@@ -169,6 +175,7 @@ describe("Room", () => {
             expectRedacted(messageEvents, room, false);
         });
 
+        // eslint-disable-next-line @vitest/expect-expect
         it("should not apply to joins", async () => {
             const { room, messageEvents } = await setupRoom(true);
             const leaveEvent = createRedactOnMembershipChange(CREATOR_USER_ID, CREATOR_USER_ID, "join");
@@ -177,12 +184,80 @@ describe("Room", () => {
             expectRedacted(messageEvents, room, false);
         });
 
+        // eslint-disable-next-line @vitest/expect-expect
         it("should not apply to knocks", async () => {
             const { room, messageEvents } = await setupRoom(true);
             const leaveEvent = createRedactOnMembershipChange(CREATOR_USER_ID, CREATOR_USER_ID, "knock");
             await room.addLiveEvents([leaveEvent], { addToState: true });
 
             expectRedacted(messageEvents, room, false);
+        });
+    });
+
+    it("should ignore invalid m.room.name events", async () => {
+        const mockClient = createMockClient();
+        const room = new Room("!room:example.org", mockClient, CREATOR_USER_ID);
+        const invalidNameEvent = new MatrixEvent({
+            type: EventType.RoomName,
+            content: {
+                name: { invalid: 123 },
+            },
+            state_key: "",
+            event_id: "$123",
+            room_id: room.roomId,
+            sender: CREATOR_USER_ID,
+        });
+
+        // Set up the room
+        room.currentState.setStateEvents([invalidNameEvent]);
+        room.recalculate();
+
+        expect(room.name).toEqual("Empty room");
+    });
+
+    describe("getAltAliases()", () => {
+        it("should ignore invalid events", async () => {
+            const mockClient = createMockClient();
+            const room = new Room("!room:example.org", mockClient, CREATOR_USER_ID);
+            const invalidAliasEvent = new MatrixEvent({
+                type: EventType.RoomCanonicalAlias,
+                content: {
+                    alt_aliases: [123, "#foo:bar"],
+                },
+                state_key: "",
+                event_id: "$123",
+                room_id: room.roomId,
+                sender: CREATOR_USER_ID,
+            });
+
+            // Set up the room
+            room.currentState.setStateEvents([invalidAliasEvent]);
+            room.recalculate();
+
+            expect(room.getAltAliases()).toEqual(["#foo:bar"]);
+        });
+    });
+
+    describe("calculateRoomName()", () => {
+        it("should ignore empty m.room.name 'name' field", async () => {
+            const mockClient = createMockClient();
+            const room = new Room("!room:example.org", mockClient, CREATOR_USER_ID);
+            const event = new MatrixEvent({
+                type: EventType.RoomName,
+                content: {
+                    name: "",
+                },
+                state_key: "",
+                event_id: "$123",
+                room_id: room.roomId,
+                sender: CREATOR_USER_ID,
+            });
+
+            // Set up the room
+            room.currentState.setStateEvents([event]);
+            room.recalculate();
+
+            expect(room.name).not.toEqual("");
         });
     });
 });

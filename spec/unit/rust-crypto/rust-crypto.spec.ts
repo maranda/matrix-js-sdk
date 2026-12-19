@@ -16,27 +16,20 @@ limitations under the License.
 
 import debug from "debug";
 import * as RustSdkCryptoJs from "@matrix-org/matrix-sdk-crypto-wasm";
-import {
-    BaseMigrationData,
-    KeysQueryRequest,
-    Migration,
-    OlmMachine,
-    type PickledInboundGroupSession,
-    type PickledSession,
-    StoreHandle,
-} from "@matrix-org/matrix-sdk-crypto-wasm";
-import { mocked, type Mocked } from "jest-mock";
-import fetchMock from "fetch-mock-jest";
+import { KeysQueryRequest, OlmMachine, type OtherUserIdentity, StoreHandle } from "@matrix-org/matrix-sdk-crypto-wasm";
+import { type Mocked } from "vitest";
+import fetchMock from "@fetch-mock/vitest";
+import { type CallLog } from "fetch-mock";
 
 import { RustCrypto } from "../../../src/rust-crypto/rust-crypto";
 import { initRustCrypto } from "../../../src/rust-crypto";
 import {
     type AccountDataEvents,
+    ClientStoppedError,
     DebugLogger,
     type Device,
     DeviceVerification,
     type EmptyObject,
-    encodeBase64,
     type HttpApiEvent,
     type HttpApiEventHandlerMap,
     type IHttpOpts,
@@ -44,8 +37,8 @@ import {
     type MatrixClient,
     MatrixEvent,
     MatrixHttpApi,
-    MemoryCryptoStore,
     TypedEventEmitter,
+    MatrixError,
 } from "../../../src";
 import { emitPromise, mkEvent, waitFor } from "../../test-utils/test-utils";
 import { type CryptoBackend } from "../../../src/common-crypto/CryptoBackend";
@@ -60,21 +53,22 @@ import {
 } from "../../../src/secret-storage";
 import {
     type CryptoCallbacks,
+    type CryptoEventHandlerMap,
     EventShieldColour,
     EventShieldReason,
     type ImportRoomKeysOpts,
     type KeyBackupCheck,
     type KeyBackupInfo,
+    type NewKeyBackupInfo,
     type VerificationRequest,
+    type X509SignFnOptions,
 } from "../../../src/crypto-api";
-import * as testData from "../../test-utils/test-data";
+import * as testData from "../../test-utils/crypto-test-data";
 import { E2EKeyReceiver } from "../../test-utils/E2EKeyReceiver";
 import { E2EKeyResponder } from "../../test-utils/E2EKeyResponder";
 import { OutgoingRequestsManager } from "../../../src/rust-crypto/OutgoingRequestsManager";
 import { ClientEvent, type ClientEventHandlerMap } from "../../../src/client";
 import { type Curve25519AuthData } from "../../../src/crypto-api/keybackup";
-import encryptAESSecretStorageItem from "../../../src/utils/encryptAESSecretStorageItem.ts";
-import { type CryptoStore, type SecretStorePrivateKeys } from "../../../src/crypto/store/base";
 import { CryptoEvent } from "../../../src/crypto-api/index.ts";
 import { RustBackupManager } from "../../../src/rust-crypto/backup.ts";
 
@@ -88,35 +82,37 @@ beforeAll(async () => {
 }, 15000);
 
 afterEach(() => {
-    fetchMock.reset();
-    jest.restoreAllMocks();
+    vi.restoreAllMocks();
 });
 
 describe("initRustCrypto", () => {
     function makeTestOlmMachine(): Mocked<OlmMachine> {
         return {
-            registerRoomKeyUpdatedCallback: jest.fn(),
-            registerUserIdentityUpdatedCallback: jest.fn(),
-            getSecretsFromInbox: jest.fn().mockResolvedValue([]),
-            deleteSecretsFromInbox: jest.fn(),
-            registerReceiveSecretCallback: jest.fn(),
-            registerDevicesUpdatedCallback: jest.fn(),
-            registerRoomKeysWithheldCallback: jest.fn(),
-            outgoingRequests: jest.fn(),
-            isBackupEnabled: jest.fn().mockResolvedValue(false),
-            verifyBackup: jest.fn().mockResolvedValue({ trusted: jest.fn().mockReturnValue(false) }),
-            getBackupKeys: jest.fn(),
-            getIdentity: jest.fn().mockResolvedValue(null),
-            trackedUsers: jest.fn(),
+            registerRoomKeyUpdatedCallback: vi.fn(),
+            registerUserIdentityUpdatedCallback: vi.fn(),
+            close: vi.fn(),
+            getSecretsFromInbox: vi.fn().mockResolvedValue([]),
+            deleteSecretsFromInbox: vi.fn(),
+            saveBackupDecryptionKey: vi.fn(),
+            registerReceiveSecretCallback: vi.fn(),
+            registerDevicesUpdatedCallback: vi.fn(),
+            registerRoomKeysWithheldCallback: vi.fn(),
+            outgoingRequests: vi.fn(),
+            isBackupEnabled: vi.fn().mockResolvedValue(false),
+            verifyBackup: vi.fn().mockResolvedValue({ trusted: vi.fn().mockReturnValue(false) }),
+            getBackupKeys: vi.fn(),
+            getIdentity: vi.fn().mockResolvedValue(null),
+            trackedUsers: vi.fn(),
+            getAllRoomsPendingKeyBundles: vi.fn().mockResolvedValue([]),
         } as unknown as Mocked<OlmMachine>;
     }
 
     it("passes through the store params (passphrase)", async () => {
-        const mockStore = { free: jest.fn() } as unknown as StoreHandle;
-        jest.spyOn(StoreHandle, "open").mockResolvedValue(mockStore);
+        const mockStore = { free: vi.fn() } as unknown as StoreHandle;
+        vi.spyOn(StoreHandle, "open").mockResolvedValue(mockStore);
 
         const testOlmMachine = makeTestOlmMachine();
-        jest.spyOn(OlmMachine, "initFromStore").mockResolvedValue(testOlmMachine);
+        vi.spyOn(OlmMachine, "initFromStore").mockResolvedValue(testOlmMachine);
 
         const logger = new DebugLogger(debug("matrix-js-sdk:test:initRustCrypto"));
         await initRustCrypto({
@@ -125,45 +121,82 @@ describe("initRustCrypto", () => {
             userId: TEST_USER,
             deviceId: TEST_DEVICE_ID,
             secretStorage: {} as ServerSideSecretStorage,
-            cryptoCallbacks: {} as CryptoCallbacks,
+            cryptoCallbacks: {},
             storePrefix: "storePrefix",
             storePassphrase: "storePassphrase",
         });
 
         expect(StoreHandle.open).toHaveBeenCalledWith("storePrefix", "storePassphrase", logger);
-        expect(OlmMachine.initFromStore).toHaveBeenCalledWith(expect.anything(), expect.anything(), mockStore, logger);
+        expect(OlmMachine.initFromStore).toHaveBeenCalledWith(
+            expect.anything(),
+            expect.anything(),
+            mockStore,
+            logger,
+            undefined,
+            undefined,
+            undefined,
+        );
     });
 
-    it("passes through the store params (key)", async () => {
-        const mockStore = { free: jest.fn() } as unknown as StoreHandle;
-        jest.spyOn(StoreHandle, "openWithKey").mockResolvedValue(mockStore);
+    it("passes through the store params (key), CA certs and sign function", async () => {
+        const mockStore = { free: vi.fn() } as unknown as StoreHandle;
+        vi.spyOn(StoreHandle, "openWithKey").mockResolvedValue(mockStore);
 
         const testOlmMachine = makeTestOlmMachine();
-        jest.spyOn(OlmMachine, "initFromStore").mockResolvedValue(testOlmMachine);
+        vi.spyOn(OlmMachine, "initFromStore").mockResolvedValue(testOlmMachine);
 
         const storeKey = new Uint8Array(32);
         const logger = new DebugLogger(debug("matrix-js-sdk:test:initRustCrypto"));
+        const caCertsPem = "MY_PEM etc...";
+        const x509Signer = async (item: Uint8Array, opts: X509SignFnOptions) => {
+            opts.certMatchesUserId("@alice:localhost", "");
+            return {
+                signature_bytes: item,
+                certificate_chain: "CHAIN",
+                signature_scheme: "RsaPssSha512" as const,
+            };
+        };
+        const x509Validity = () => {
+            return 10000;
+        };
+
         await initRustCrypto({
             logger,
             http: {} as MatrixClient["http"],
             userId: TEST_USER,
             deviceId: TEST_DEVICE_ID,
             secretStorage: {} as ServerSideSecretStorage,
-            cryptoCallbacks: {} as CryptoCallbacks,
+            cryptoCallbacks: {},
             storePrefix: "storePrefix",
             storeKey: storeKey,
+            caCertsPem,
+            x509Signer,
+            x509Validity,
         });
 
         expect(StoreHandle.openWithKey).toHaveBeenCalledWith("storePrefix", storeKey, logger);
-        expect(OlmMachine.initFromStore).toHaveBeenCalledWith(expect.anything(), expect.anything(), mockStore, logger);
+        expect(OlmMachine.initFromStore).toHaveBeenCalledWith(
+            expect.anything(),
+            expect.anything(),
+            mockStore,
+            logger,
+            caCertsPem,
+            expect.anything(),
+            x509Validity,
+        );
+
+        // The sign function is wrapped, to add a X509SignFnOptions param
+        const wrappedSignFn = vi.mocked(OlmMachine.initFromStore).mock.calls[0][5];
+        const signResult = await wrappedSignFn!(new Uint8Array(5));
+        expect(signResult.certificate_chain).toEqual("CHAIN");
     });
 
     it("suppresses the storePassphrase and storeKey if storePrefix is unset", async () => {
-        const mockStore = { free: jest.fn() } as unknown as StoreHandle;
-        jest.spyOn(StoreHandle, "open").mockResolvedValue(mockStore);
+        const mockStore = { free: vi.fn() } as unknown as StoreHandle;
+        vi.spyOn(StoreHandle, "open").mockResolvedValue(mockStore);
 
         const testOlmMachine = makeTestOlmMachine();
-        jest.spyOn(OlmMachine, "initFromStore").mockResolvedValue(testOlmMachine);
+        vi.spyOn(OlmMachine, "initFromStore").mockResolvedValue(testOlmMachine);
 
         const logger = new DebugLogger(debug("matrix-js-sdk:test:initRustCrypto"));
         await initRustCrypto({
@@ -172,22 +205,30 @@ describe("initRustCrypto", () => {
             userId: TEST_USER,
             deviceId: TEST_DEVICE_ID,
             secretStorage: {} as ServerSideSecretStorage,
-            cryptoCallbacks: {} as CryptoCallbacks,
+            cryptoCallbacks: {},
             storePrefix: null,
             storeKey: new Uint8Array(),
             storePassphrase: "storePassphrase",
         });
 
         expect(StoreHandle.open).toHaveBeenCalledWith(null, null, logger);
-        expect(OlmMachine.initFromStore).toHaveBeenCalledWith(expect.anything(), expect.anything(), mockStore, logger);
+        expect(OlmMachine.initFromStore).toHaveBeenCalledWith(
+            expect.anything(),
+            expect.anything(),
+            mockStore,
+            logger,
+            undefined,
+            undefined,
+            undefined,
+        );
     });
 
     it("Should get secrets from inbox on start", async () => {
-        const mockStore = { free: jest.fn() } as unknown as StoreHandle;
-        jest.spyOn(StoreHandle, "open").mockResolvedValue(mockStore);
+        const mockStore = { free: vi.fn() } as unknown as StoreHandle;
+        vi.spyOn(StoreHandle, "open").mockResolvedValue(mockStore);
 
         const testOlmMachine = makeTestOlmMachine();
-        jest.spyOn(OlmMachine, "initFromStore").mockResolvedValue(testOlmMachine);
+        vi.spyOn(OlmMachine, "initFromStore").mockResolvedValue(testOlmMachine);
 
         await initRustCrypto({
             logger: new DebugLogger(debug("matrix-js-sdk:test:initRustCrypto")),
@@ -195,7 +236,7 @@ describe("initRustCrypto", () => {
             userId: TEST_USER,
             deviceId: TEST_DEVICE_ID,
             secretStorage: {} as ServerSideSecretStorage,
-            cryptoCallbacks: {} as CryptoCallbacks,
+            cryptoCallbacks: {},
             storePrefix: "storePrefix",
             storePassphrase: "storePassphrase",
         });
@@ -203,283 +244,145 @@ describe("initRustCrypto", () => {
         expect(testOlmMachine.getSecretsFromInbox).toHaveBeenCalledWith("m.megolm_backup.v1");
     });
 
-    describe("libolm migration", () => {
-        let mockStore: RustSdkCryptoJs.StoreHandle;
+    function makeRustCrypto(olm: Mocked<OlmMachine>, secretStorage = {} as ServerSideSecretStorage): RustCrypto {
+        return new RustCrypto(
+            new DebugLogger(debug("test")),
+            olm,
+            makeMatrixHttpApi(),
+            TEST_USER,
+            TEST_DEVICE_ID,
+            secretStorage,
+            {},
+        );
+    }
 
-        beforeEach(() => {
-            // Stub out a bunch of stuff in the Rust library
-            mockStore = { free: jest.fn() } as unknown as StoreHandle;
-            jest.spyOn(StoreHandle, "open").mockResolvedValue(mockStore);
+    it("should leave backup secrets in inbox and skip inbox reads after stop", async () => {
+        fetchMock.getOnce("path:/_matrix/client/v3/room_keys/version", {
+            status: 404,
+            body: { errcode: "M_NOT_FOUND" },
+        });
+        const olm = makeTestOlmMachine();
+        olm.getSecretsFromInbox.mockResolvedValue(new Set([testData.BACKUP_DECRYPTION_KEY_BASE64, "other"]));
+        const crypto = makeRustCrypto(olm);
+        await crypto.checkKeyBackupAndEnable();
 
-            jest.spyOn(Migration, "migrateBaseData").mockResolvedValue(undefined);
-            jest.spyOn(Migration, "migrateOlmSessions").mockResolvedValue(undefined);
-            jest.spyOn(Migration, "migrateMegolmSessions").mockResolvedValue(undefined);
-
-            const testOlmMachine = makeTestOlmMachine();
-            testOlmMachine.trackedUsers.mockResolvedValue(new Set([]));
-            jest.spyOn(OlmMachine, "initFromStore").mockResolvedValue(testOlmMachine);
+        const res = Promise.withResolvers<KeyBackupInfo>();
+        const requested = Promise.withResolvers<void>();
+        fetchMock.get("path:/_matrix/client/v3/room_keys/version", () => {
+            requested.resolve();
+            return res.promise;
         });
 
-        it("migrates data from a legacy crypto store", async () => {
-            const PICKLE_KEY = "pickle1234";
-            const legacyStore = new MemoryCryptoStore();
+        const check = crypto.checkSecrets("m.megolm_backup.v1");
+        await requested.promise;
+        crypto.stop();
+        res.resolve(testData.SIGNED_BACKUP_DATA);
+        await expect(check).rejects.toBeInstanceOf(ClientStoppedError);
+        await expect(crypto.checkSecrets("m.megolm_backup.v1")).rejects.toBeInstanceOf(ClientStoppedError);
 
-            // Populate the legacy store with some test data
-            const storeSecretKey = (type: string, key: string) =>
-                encryptAndStoreSecretKey(type, new TextEncoder().encode(key), PICKLE_KEY, legacyStore);
+        expect(olm.getSecretsFromInbox).toHaveBeenCalledTimes(1);
+        expect(olm.saveBackupDecryptionKey).not.toHaveBeenCalled();
+        expect(olm.deleteSecretsFromInbox).not.toHaveBeenCalled();
+        expect(fetchMock.callHistory.calls("path:/_matrix/client/v3/room_keys/version")).toHaveLength(2);
+    });
 
-            await legacyStore.storeAccount({}, "not a real account");
-            await storeSecretKey("m.megolm_backup.v1", "backup key");
-            await storeSecretKey("master", "master key");
-            await storeSecretKey("self_signing", "ssk");
-            await storeSecretKey("user_signing", "usk");
-            const nDevices = 6;
-            const nSessionsPerDevice = 10;
-            createSessions(legacyStore, nDevices, nSessionsPerDevice);
-            createMegolmSessions(legacyStore, nDevices, nSessionsPerDevice);
-            await legacyStore.markSessionsNeedingBackup([{ senderKey: pad43("device5"), sessionId: "session5" }]);
+    it("should abort disableKeyStorage without destructive calls if stopped during backup check", async () => {
+        const res = Promise.withResolvers<KeyBackupInfo>();
+        const requested = Promise.withResolvers<void>();
+        fetchMock.get("path:/_matrix/client/v3/room_keys/version", () => {
+            requested.resolve();
+            return res.promise;
+        });
+        fetchMock.delete("express:/_matrix/client/v3/room_keys/version/:version", {});
+        const secretStorage = {
+            store: vi.fn().mockResolvedValue(undefined),
+            getDefaultKeyId: vi.fn().mockResolvedValue("key1"),
+            setDefaultKeyId: vi.fn().mockResolvedValue(undefined),
+        } as unknown as ServerSideSecretStorage;
+        const crypto = makeRustCrypto(makeTestOlmMachine(), secretStorage);
+        await requested.promise;
 
-            fetchMock.get("path:/_matrix/client/v3/room_keys/version", {
-                auth_data: {
-                    public_key: "backup_key_public",
-                },
-                version: "45",
-                algorithm: "m.megolm_backup.v1.curve25519-aes-sha2",
-            });
-            // The cached key should be valid for the backup
-            const mockBackupDecryptionKey: any = {
-                megolmV1PublicKey: {
-                    publicKeyBase64: "backup_key_public",
-                },
-            };
-            jest.spyOn(RustSdkCryptoJs.BackupDecryptionKey, "fromBase64").mockReturnValue(mockBackupDecryptionKey);
+        const disable = crypto.disableKeyStorage();
+        crypto.stop();
+        res.resolve(testData.SIGNED_BACKUP_DATA);
 
-            function legacyMigrationProgressListener(progress: number, total: number): void {
-                // console.log(`migrated ${progress} of ${total}`);
-            }
+        await expect(disable).rejects.toBeInstanceOf(ClientStoppedError);
+        expect(fetchMock.callHistory.calls("express:/_matrix/client/v3/room_keys/version/:version")).toHaveLength(0);
+        expect(secretStorage.store).not.toHaveBeenCalled();
+    });
 
-            const logger = new DebugLogger(debug("matrix-js-sdk:test:initRustCrypto"));
-            await initRustCrypto({
-                logger,
-                http: makeMatrixHttpApi(),
-                userId: TEST_USER,
-                deviceId: TEST_DEVICE_ID,
-                secretStorage: {} as ServerSideSecretStorage,
-                cryptoCallbacks: {} as CryptoCallbacks,
-                storePrefix: "storePrefix",
-                storePassphrase: "storePassphrase",
-                legacyCryptoStore: legacyStore,
-                legacyPickleKey: PICKLE_KEY,
-                legacyMigrationProgressListener,
-            });
+    it("should initialize without waiting for pending room key bundles", async () => {
+        // Given a pending key bundle whose lookup never completes.
+        const mockStore = { free: vi.fn() } as unknown as StoreHandle;
+        vi.spyOn(StoreHandle, "open").mockResolvedValue(mockStore);
+        const olmMachine = makeTestOlmMachine();
+        olmMachine.getAllRoomsPendingKeyBundles.mockResolvedValue([
+            {
+                roomId: new RustSdkCryptoJs.RoomId("!joined:example.com"),
+                inviterId: new RustSdkCryptoJs.UserId("@inviter:example.com"),
+                inviteAcceptedAtMillis: Date.now(),
+            } as RustSdkCryptoJs.RoomPendingKeyBundleDetails,
+        ]);
+        vi.spyOn(OlmMachine, "initFromStore").mockResolvedValue(olmMachine);
+        // No real store or HTTP request is opened, so there is nothing to clean up if startup blocks.
+        const acceptKeyBundle = vi
+            .spyOn(RustCrypto.prototype, "maybeAcceptKeyBundle")
+            .mockReturnValue(new Promise(() => {}));
 
-            // Check that the migration functions were correctly called
-            expect(Migration.migrateBaseData).toHaveBeenCalledWith(
-                expect.any(BaseMigrationData),
-                new Uint8Array(Buffer.from(PICKLE_KEY)),
-                mockStore,
-                logger,
+        // When crypto initialisation starts.
+        const crypto = await makeTestRustCrypto();
+
+        // Then it completes without waiting for the lookup.
+        expect(crypto).toBeInstanceOf(RustCrypto);
+        expect(acceptKeyBundle).toHaveBeenCalledWith("!joined:example.com", "@inviter:example.com");
+    });
+
+    it("should keep local crypto usable and the bundle pending after a startup key query fails", async () => {
+        // Given a real crypto store with a pending key bundle from a recently accepted invitation.
+        const roomId = "!joined:example.com";
+        const inviterId = "@inviter:example.com";
+        let olmMachine: OlmMachine | undefined;
+        let crypto: RustCrypto | undefined;
+        const initFromStore = OlmMachine.initFromStore;
+        vi.spyOn(OlmMachine, "initFromStore").mockImplementationOnce(async (...args) => {
+            olmMachine = await initFromStore(...args);
+            await olmMachine.storeRoomPendingKeyBundle(
+                new RustSdkCryptoJs.RoomId(roomId),
+                new RustSdkCryptoJs.UserId(inviterId),
             );
-            const data = mocked(Migration.migrateBaseData).mock.calls[0][0];
-            expect(data.pickledAccount).toEqual("not a real account");
-            expect(data.userId!.toString()).toEqual(TEST_USER);
-            expect(data.deviceId!.toString()).toEqual(TEST_DEVICE_ID);
-            expect(atob(data.backupRecoveryKey!)).toEqual("backup key");
-            expect(data.backupVersion).toEqual("45");
-            expect(atob(data.privateCrossSigningMasterKey!)).toEqual("master key");
-            expect(atob(data.privateCrossSigningUserSigningKey!)).toEqual("usk");
-            expect(atob(data.privateCrossSigningSelfSigningKey!)).toEqual("ssk");
-
-            expect(Migration.migrateOlmSessions).toHaveBeenCalledTimes(2);
-            expect(Migration.migrateOlmSessions).toHaveBeenCalledWith(
-                expect.any(Array),
-                new Uint8Array(Buffer.from(PICKLE_KEY)),
-                mockStore,
-                logger,
-            );
-            // First call should have 50 entries; second should have 10
-            const sessions1: PickledSession[] = mocked(Migration.migrateOlmSessions).mock.calls[0][0];
-            expect(sessions1.length).toEqual(50);
-            const sessions2: PickledSession[] = mocked(Migration.migrateOlmSessions).mock.calls[1][0];
-            expect(sessions2.length).toEqual(10);
-            const sessions = [...sessions1, ...sessions2];
-            for (let i = 0; i < nDevices; i++) {
-                for (let j = 0; j < nSessionsPerDevice; j++) {
-                    const session = sessions[i * nSessionsPerDevice + j];
-                    expect(session.senderKey).toEqual(`device${i}`);
-                    expect(session.pickle).toEqual(`session${i}.${j}`);
-                    expect(session.creationTime).toEqual(new Date(1000));
-                    expect(session.lastUseTime).toEqual(new Date(1000));
-                }
-            }
-
-            expect(Migration.migrateMegolmSessions).toHaveBeenCalledTimes(2);
-            expect(Migration.migrateMegolmSessions).toHaveBeenCalledWith(
-                expect.any(Array),
-                new Uint8Array(Buffer.from(PICKLE_KEY)),
-                mockStore,
-                logger,
-            );
-            // First call should have 50 entries; second should have 10
-            const megolmSessions1: PickledInboundGroupSession[] = mocked(Migration.migrateMegolmSessions).mock
-                .calls[0][0];
-            expect(megolmSessions1.length).toEqual(50);
-            const megolmSessions2: PickledInboundGroupSession[] = mocked(Migration.migrateMegolmSessions).mock
-                .calls[1][0];
-            expect(megolmSessions2.length).toEqual(10);
-            const megolmSessions = [...megolmSessions1, ...megolmSessions2];
-            for (let i = 0; i < nDevices; i++) {
-                for (let j = 0; j < nSessionsPerDevice; j++) {
-                    const session = megolmSessions[i * nSessionsPerDevice + j];
-                    expect(session.senderKey).toEqual(pad43(`device${i}`));
-                    expect(session.pickle).toEqual("sessionPickle");
-                    expect(session.roomId!.toString()).toEqual("!room:id");
-                    expect(session.senderSigningKey).toEqual("sender_signing_key");
-
-                    // only one of the sessions needs backing up
-                    expect(session.backedUp).toEqual(i !== 5 || j !== 5);
-                }
-            }
-        }, 10000);
-
-        it("migrates data from a legacy crypto store when secret are not encrypted", async () => {
-            const PICKLE_KEY = "pickle1234";
-            const legacyStore = new MemoryCryptoStore();
-
-            // It's possible for old sessions to directly store the secrets as raw UInt8Array,
-            // so we need to support that in the migration code.
-            // See https://github.com/matrix-org/matrix-js-sdk/commit/c81f11df0afd4d0da3b088892745ae2f8ba1c4a7
-            async function storeSecretKeyInClear(type: string, key: Uint8Array, store: CryptoStore) {
-                // @ts-ignore The API to store raw UInt8Array does not exist anymore, so we need that for this test.
-                store.privateKeys[type as keyof SecretStorePrivateKeys] = key;
-            }
-
-            // Populate the legacy store with some test data
-            const storeSecretKey = (type: string, key: string) =>
-                storeSecretKeyInClear(type, new TextEncoder().encode(key), legacyStore);
-
-            await legacyStore.storeAccount({}, "not a real account");
-            await storeSecretKey("master", "master key");
-            await storeSecretKey("self_signing", "ssk");
-            await storeSecretKey("user_signing", "usk");
-
-            fetchMock.get("path:/_matrix/client/v3/room_keys/version", 404);
-
-            function legacyMigrationProgressListener(progress: number, total: number): void {
-                // console.log(`migrated ${progress} of ${total}`);
-            }
-
-            await initRustCrypto({
-                logger: new DebugLogger(debug("matrix-js-sdk:test:initRustCrypto")),
-                http: makeMatrixHttpApi(),
-                userId: TEST_USER,
-                deviceId: TEST_DEVICE_ID,
-                secretStorage: {} as ServerSideSecretStorage,
-                cryptoCallbacks: {} as CryptoCallbacks,
-                storePrefix: "storePrefix",
-                storePassphrase: "storePassphrase",
-                legacyCryptoStore: legacyStore,
-                legacyPickleKey: PICKLE_KEY,
-                legacyMigrationProgressListener,
-            });
-
-            const data = mocked(Migration.migrateBaseData).mock.calls[0][0];
-            expect(data.pickledAccount).toEqual("not a real account");
-            expect(data.userId!.toString()).toEqual(TEST_USER);
-            expect(data.deviceId!.toString()).toEqual(TEST_DEVICE_ID);
-            expect(atob(data.privateCrossSigningMasterKey!)).toEqual("master key");
-            expect(atob(data.privateCrossSigningUserSigningKey!)).toEqual("usk");
-            expect(atob(data.privateCrossSigningSelfSigningKey!)).toEqual("ssk");
+            return olmMachine;
         });
 
-        it("handles megolm sessions with no `keysClaimed`", async () => {
-            const legacyStore = new MemoryCryptoStore();
-            legacyStore.storeAccount({}, "not a real account");
+        // Given the inviter's key query fails.
+        fetchMock.post("http://server/_matrix/client/v3/keys/query", {
+            status: 403,
+            body: { errcode: "M_FORBIDDEN", error: "Key query failed" },
+        });
+        const logError = vi.spyOn(DebugLogger.prototype, "error");
 
-            legacyStore.storeEndToEndInboundGroupSession(
-                pad43(`device1`),
-                `session1`,
-                {
-                    forwardingCurve25519KeyChain: [],
-                    room_id: "!room:id",
-                    session: "sessionPickle",
-                },
-                undefined,
+        try {
+            // When crypto initialisation starts.
+            crypto = await makeTestRustCrypto(makeMatrixHttpApi());
+
+            // Then the failure is logged, local keys stay usable, and the bundle remains pending for retry.
+            await waitFor(() =>
+                expect(logError).toHaveBeenCalledWith(
+                    expect.any(String),
+                    expect.objectContaining({ errcode: "M_FORBIDDEN" }),
+                ),
             );
-
-            const PICKLE_KEY = "pickle1234";
-            const logger = new DebugLogger(debug("matrix-js-sdk:test:initRustCrypto"));
-            await initRustCrypto({
-                logger,
-                http: makeMatrixHttpApi(),
-                userId: TEST_USER,
-                deviceId: TEST_DEVICE_ID,
-                secretStorage: {} as ServerSideSecretStorage,
-                cryptoCallbacks: {} as CryptoCallbacks,
-                storePrefix: "storePrefix",
-                storePassphrase: "storePassphrase",
-                legacyCryptoStore: legacyStore,
-                legacyPickleKey: PICKLE_KEY,
+            expect(fetchMock).toHaveFetched("http://server/_matrix/client/v3/keys/query", {
+                body: { device_keys: { [inviterId]: [] } },
             });
-
-            expect(Migration.migrateMegolmSessions).toHaveBeenCalledTimes(1);
-            expect(Migration.migrateMegolmSessions).toHaveBeenCalledWith(
-                expect.any(Array),
-                new Uint8Array(Buffer.from(PICKLE_KEY)),
-                mockStore,
-                logger,
-            );
-            const megolmSessions: PickledInboundGroupSession[] = mocked(Migration.migrateMegolmSessions).mock
-                .calls[0][0];
-            expect(megolmSessions.length).toEqual(1);
-            const session = megolmSessions[0];
-            expect(session.senderKey).toEqual(pad43(`device1`));
-            expect(session.pickle).toEqual("sessionPickle");
-            expect(session.roomId!.toString()).toEqual("!room:id");
-            expect(session.senderSigningKey).toBe(undefined);
-        }, 10000);
-
-        async function encryptAndStoreSecretKey(
-            type: string,
-            key: Uint8Array,
-            pickleKey: string,
-            store: MemoryCryptoStore,
-        ) {
-            const encryptedKey = await encryptAESSecretStorageItem(encodeBase64(key), Buffer.from(pickleKey), type);
-            store.storeSecretStorePrivateKey(undefined, type as keyof SecretStorePrivateKeys, encryptedKey);
-        }
-
-        /** Create a bunch of fake Olm sessions and stash them in the DB. */
-        function createSessions(store: MemoryCryptoStore, nDevices: number, nSessionsPerDevice: number) {
-            for (let i = 0; i < nDevices; i++) {
-                for (let j = 0; j < nSessionsPerDevice; j++) {
-                    const sessionData = {
-                        deviceKey: `device${i}`,
-                        sessionId: `session${j}`,
-                        session: `session${i}.${j}`,
-                        lastReceivedMessageTs: 1000,
-                    };
-                    store.storeEndToEndSession(`device${i}`, `session${j}`, sessionData, undefined);
-                }
-            }
-        }
-
-        /** Create a bunch of fake Megolm sessions and stash them in the DB. */
-        function createMegolmSessions(store: MemoryCryptoStore, nDevices: number, nSessionsPerDevice: number) {
-            for (let i = 0; i < nDevices; i++) {
-                for (let j = 0; j < nSessionsPerDevice; j++) {
-                    store.storeEndToEndInboundGroupSession(
-                        pad43(`device${i}`),
-                        `session${j}`,
-                        {
-                            forwardingCurve25519KeyChain: [],
-                            keysClaimed: { ed25519: "sender_signing_key" },
-                            room_id: "!room:id",
-                            session: "sessionPickle",
-                        },
-                        undefined,
-                    );
-                }
+            expect((await crypto.getOwnDeviceKeys()).ed25519).toEqual(expect.any(String));
+            const pending = await olmMachine!.getAllRoomsPendingKeyBundles();
+            expect(pending.map((details) => details.roomId.toString())).toEqual([roomId]);
+        } finally {
+            if (crypto) {
+                crypto.stop();
+            } else {
+                // Initialisation may have thrown before returning a RustCrypto instance.
+                olmMachine?.close();
             }
         }
     });
@@ -561,7 +464,9 @@ describe("RustCrypto", () => {
             const inputs: IToDeviceEvent[] = [
                 { content: { key: "value" }, type: "org.matrix.test", sender: "@alice:example.com" },
             ];
-            const res = (await rustCrypto.preprocessToDeviceMessages(inputs)).map((p) => p.message);
+            const res = (await rustCrypto.processSyncChanges({ toDeviceEvents: inputs, oneTimeKeysCounts: {} })).map(
+                (p) => p.message,
+            );
             expect(res).toEqual(inputs);
         });
 
@@ -585,9 +490,77 @@ describe("RustCrypto", () => {
                 },
             ];
 
-            const res = await rustCrypto.preprocessToDeviceMessages(inputs);
+            const res = await rustCrypto.processSyncChanges({ toDeviceEvents: inputs, oneTimeKeysCounts: {} });
             expect(res.length).toEqual(0);
         });
+
+        it.each(["m.room_key_bundle", "io.element.msc4268.room_key_bundle"])(
+            "should accept key bundles when we find out about them",
+            async (type: string) => {
+                // Given we are faking that the received to-device message is a
+                // decrypted room key bundle.
+
+                // @ts-ignore Overriding a private function
+                rustCrypto.olmMachine.receiveSyncChanges = vi.fn().mockResolvedValue([keyBundleEvent(type)]);
+
+                // And that there is a pending key bundle
+
+                // @ts-ignore Overriding a private function
+                rustCrypto.olmMachine.getPendingKeyBundleDetailsForRoom = vi.fn().mockReturnValue({
+                    inviteAcceptedAtMillis: Date.now(),
+                    inviterId: { toString: vi.fn().mockReturnValue("@inv:s.co") },
+                });
+
+                // When we process to-device messages
+                rustCrypto.maybeAcceptKeyBundle = vi.fn().mockName("maybeAcceptKeyBundle").mockResolvedValue(null);
+                await rustCrypto.processSyncChanges({ toDeviceEvents: [], oneTimeKeysCounts: {} });
+
+                // Then we accepted the key bundle
+                expect(rustCrypto.maybeAcceptKeyBundle).toHaveBeenCalledWith("!r:s.co", "@inv:s.co");
+            },
+        );
+
+        it("should not accept other to-device messages as key bundles when we receive them", async () => {
+            // Given we are faking that the received to-device message looks
+            // like a room key bundle, except it has the wrong type.
+
+            // @ts-ignore Overriding a private function
+            rustCrypto.olmMachine.receiveSyncChanges = vi
+                .fn()
+                .mockResolvedValue([keyBundleEvent("foo.some_other_type")]);
+
+            // And that there is a pending key bundle
+
+            // @ts-ignore Overriding a private function
+            rustCrypto.olmMachine.getPendingKeyBundleDetailsForRoom = vi.fn().mockReturnValue({
+                inviteAcceptedAtMillis: Date.now(),
+                inviterId: { toString: vi.fn().mockReturnValue("@inv:s.co") },
+            });
+
+            // When we process to-device messages
+            rustCrypto.maybeAcceptKeyBundle = vi.fn().mockName("maybeAcceptKeyBundle").mockResolvedValue(null);
+            await rustCrypto.processSyncChanges({ toDeviceEvents: [], oneTimeKeysCounts: {} });
+
+            // Then we do not try to accepted a key bundle
+            expect(rustCrypto.maybeAcceptKeyBundle).not.toHaveBeenCalledWith();
+        });
+
+        function keyBundleEvent(type: string): RustSdkCryptoJs.ProcessedToDeviceEvent {
+            return {
+                rawEvent: JSON.stringify({
+                    content: { room_id: "!r:s.co" },
+                    sender: "",
+                    type,
+                }),
+                type: 0,
+                encryptionInfo: {
+                    sender: "",
+                    senderDevice: null,
+                    senderCurve25519Key: "",
+                    isSenderVerified: vi.fn().mockReturnValue(true),
+                },
+            } as any as RustSdkCryptoJs.ProcessedToDeviceEvent;
+        }
 
         it("emits VerificationRequestReceived on incoming m.key.verification.request", async () => {
             rustCrypto = await makeTestRustCrypto(
@@ -623,12 +596,12 @@ describe("RustCrypto", () => {
                 sender: testData.TEST_USER_ID,
             };
 
-            const onEvent = jest.fn();
+            const onEvent = vi.fn<CryptoEventHandlerMap[CryptoEvent.VerificationRequestReceived]>();
             rustCrypto.on(CryptoEvent.VerificationRequestReceived, onEvent);
-            await rustCrypto.preprocessToDeviceMessages([toDeviceEvent]);
+            await rustCrypto.processSyncChanges({ toDeviceEvents: [toDeviceEvent], oneTimeKeysCounts: {} });
             expect(onEvent).toHaveBeenCalledTimes(1);
 
-            const [req]: [VerificationRequest] = onEvent.mock.lastCall;
+            const [req]: [VerificationRequest] = onEvent.mock.lastCall!;
             expect(req.transactionId).toEqual("testTxn");
         });
     });
@@ -638,11 +611,80 @@ describe("RustCrypto", () => {
         await expect(rustCrypto.getCrossSigningKeyId()).resolves.toBe(null);
     });
 
+    describe("processSyncChanges", () => {
+        let olmMachine: Mocked<RustSdkCryptoJs.OlmMachine>;
+        let rustCrypto: RustCrypto;
+
+        beforeEach(() => {
+            olmMachine = {
+                receiveSyncChanges: vi.fn().mockResolvedValue([]),
+                receiveSyncChangesMsc4186: vi.fn().mockResolvedValue([]),
+            } as unknown as Mocked<RustSdkCryptoJs.OlmMachine>;
+            rustCrypto = new RustCrypto(
+                new DebugLogger(debug("matrix-js-sdk:test:RustCrypto")),
+                olmMachine,
+                {} as MatrixClient["http"],
+                TEST_USER,
+                TEST_DEVICE_ID,
+                {} as ServerSideSecretStorage,
+                {},
+            );
+        });
+
+        it("passes all the sync data to the OlmMachine in a single call", async () => {
+            const toDeviceEvents = [{ type: "m.dummy", sender: "@bob:example.org", content: {} }];
+
+            await rustCrypto.processSyncChanges({
+                toDeviceEvents,
+                deviceLists: { changed: ["@bob:example.org"], left: ["@carol:example.org"] },
+                oneTimeKeysCounts: { signed_curve25519: 42 },
+                unusedFallbackKeys: ["signed_curve25519"],
+            });
+
+            expect(olmMachine.receiveSyncChanges).toHaveBeenCalledTimes(1);
+            expect(olmMachine.receiveSyncChangesMsc4186).not.toHaveBeenCalled();
+            const [events, deviceLists, counts, fallbackKeys] = olmMachine.receiveSyncChanges.mock.calls[0];
+            expect(JSON.parse(events)).toEqual(toDeviceEvents);
+            expect(deviceLists).toBeInstanceOf(RustSdkCryptoJs.DeviceLists);
+            expect(deviceLists.changed.map((u: RustSdkCryptoJs.UserId) => u.toString())).toEqual(["@bob:example.org"]);
+            expect(deviceLists.left.map((u: RustSdkCryptoJs.UserId) => u.toString())).toEqual(["@carol:example.org"]);
+            expect(counts).toEqual(new Map([["signed_curve25519", 42]]));
+            expect(fallbackKeys).toEqual(new Set(["signed_curve25519"]));
+        });
+
+        it("passes an empty one-time key count map through unchanged, and omits fallback keys when unknown", async () => {
+            // A sync v2 response which omits `device_one_time_keys_count` means "zero keys": the caller passes `{}`
+            // and we must forward that as an empty map (not skip the call, and not invent a value).
+            await rustCrypto.processSyncChanges({ toDeviceEvents: [], oneTimeKeysCounts: {} });
+
+            expect(olmMachine.receiveSyncChanges).toHaveBeenCalledTimes(1);
+            const [events, deviceLists, counts, fallbackKeys] = olmMachine.receiveSyncChanges.mock.calls[0];
+            expect(JSON.parse(events)).toEqual([]);
+            expect(deviceLists.changed).toEqual([]);
+            expect(deviceLists.left).toEqual([]);
+            expect(counts).toEqual(new Map());
+            expect(fallbackKeys).toBeUndefined();
+        });
+
+        it("uses the MSC4186 semantics for sliding sync, where a missing one-time key count means unchanged", async () => {
+            // In sliding sync, `device_one_time_keys_count` is omitted when it is unchanged, so we must not tell the
+            // OlmMachine that there are zero keys: `receiveSyncChangesMsc4186` interprets a missing entry as unchanged.
+            await rustCrypto.processSyncChanges({ toDeviceEvents: [], useMsc4186: true });
+
+            expect(olmMachine.receiveSyncChanges).not.toHaveBeenCalled();
+            expect(olmMachine.receiveSyncChangesMsc4186).toHaveBeenCalledTimes(1);
+            const [events, , counts, fallbackKeys] = olmMachine.receiveSyncChangesMsc4186.mock.calls[0];
+            expect(JSON.parse(events)).toEqual([]);
+            expect(counts).toEqual(new Map());
+            expect(fallbackKeys).toBeUndefined();
+        });
+    });
+
     describe("getCrossSigningStatus", () => {
         it("returns sensible values on a default client", async () => {
             const secretStorage = {
-                isStored: jest.fn().mockResolvedValue(null),
-                getDefaultKeyId: jest.fn().mockResolvedValue("key"),
+                isStored: vi.fn().mockResolvedValue(null),
+                getDefaultKeyId: vi.fn().mockResolvedValue("key"),
             } as unknown as Mocked<ServerSideSecretStorage>;
             const rustCrypto = await makeTestRustCrypto(undefined, undefined, undefined, secretStorage);
 
@@ -662,8 +704,8 @@ describe("RustCrypto", () => {
 
         it("throws if `stop` is called mid-call", async () => {
             const secretStorage = {
-                isStored: jest.fn().mockResolvedValue(null),
-                getDefaultKeyId: jest.fn().mockResolvedValue(null),
+                isStored: vi.fn().mockResolvedValue(null),
+                getDefaultKeyId: vi.fn().mockResolvedValue(null),
             } as unknown as Mocked<ServerSideSecretStorage>;
             const rustCrypto = await makeTestRustCrypto(undefined, undefined, undefined, secretStorage);
 
@@ -674,14 +716,14 @@ describe("RustCrypto", () => {
             rustCrypto.stop();
 
             // getCrossSigningStatus should abort
-            await expect(result).rejects.toEqual(new Error("MatrixClient has been stopped"));
+            await expect(result).rejects.toThrowErrorMatchingInlineSnapshot(`[Error: MatrixClient has been stopped]`);
         });
     });
 
     it("bootstrapCrossSigning delegates to CrossSigningIdentity", async () => {
         const rustCrypto = await makeTestRustCrypto();
         const mockCrossSigningIdentity = {
-            bootstrapCrossSigning: jest.fn().mockResolvedValue(undefined),
+            bootstrapCrossSigning: vi.fn().mockResolvedValue(undefined),
         };
         // @ts-ignore private property
         rustCrypto.crossSigningIdentity = mockCrossSigningIdentity;
@@ -692,13 +734,13 @@ describe("RustCrypto", () => {
     it("bootstrapSecretStorage creates new backup when requested", async () => {
         const secretStorageCallbacks = {
             getSecretStorageKey: async (keys: any, name: string) => {
-                return [[...Object.keys(keys.keys)][0], new Uint8Array(32)];
+                return [Object.keys(keys.keys)[0], new Uint8Array(32)];
             },
         } as SecretStorageCallbacks;
         const secretStorage = new ServerSideSecretStorageImpl(new DummyAccountDataClient(), secretStorageCallbacks);
 
         const outgoingRequestProcessor = {
-            makeOutgoingRequest: jest.fn(),
+            makeOutgoingRequest: vi.fn(),
         } as unknown as Mocked<OutgoingRequestProcessor>;
 
         const rustCrypto = await makeTestRustCrypto(
@@ -716,7 +758,7 @@ describe("RustCrypto", () => {
             return null;
         };
         (rustCrypto["crossSigningIdentity"] as any)["outgoingRequestProcessor"] = outgoingRequestProcessor;
-        const resetKeyBackup = (rustCrypto["resetKeyBackup"] = jest.fn());
+        const resetKeyBackup = (rustCrypto["resetKeyBackup"] = vi.fn());
 
         async function createSecretStorageKey() {
             return {
@@ -748,7 +790,7 @@ describe("RustCrypto", () => {
     describe("upload existing key backup key to new 4S store", () => {
         const secretStorageCallbacks = {
             getSecretStorageKey: async (keys: any, name: string) => {
-                return [[...Object.keys(keys.keys)][0], new Uint8Array(32)];
+                return [Object.keys(keys.keys)[0], new Uint8Array(32)];
             },
         } as SecretStorageCallbacks;
         let secretStorage: ServerSideSecretStorageImpl;
@@ -757,7 +799,14 @@ describe("RustCrypto", () => {
         let backupAlg: string;
 
         const fetchMock = {
-            authedRequest: jest.fn().mockImplementation((method, path, query, body) => {
+            authedRequest: vi.fn(),
+        };
+
+        beforeEach(() => {
+            backupAuthData = undefined;
+            backupAlg = "";
+
+            fetchMock.authedRequest.mockImplementation((method, path, query, body) => {
                 if (path === "/room_keys/version") {
                     if (method === "POST") {
                         backupAuthData = body["auth_data"];
@@ -765,15 +814,12 @@ describe("RustCrypto", () => {
                         return Promise.resolve({ version: "1", algorithm: backupAlg, auth_data: backupAuthData });
                     } else if (method === "GET" && backupAuthData) {
                         return Promise.resolve({ version: "1", algorithm: backupAlg, auth_data: backupAuthData });
+                    } else {
+                        throw new MatrixError({ errcode: "M_NOT_FOUND" }, 404);
                     }
                 }
                 return Promise.resolve({});
-            }),
-        };
-
-        beforeEach(() => {
-            backupAuthData = undefined;
-            backupAlg = "";
+            });
 
             secretStorage = new ServerSideSecretStorageImpl(new DummyAccountDataClient(), secretStorageCallbacks);
         });
@@ -785,6 +831,7 @@ describe("RustCrypto", () => {
                 undefined,
                 secretStorage,
             );
+            vi.spyOn(rustCrypto, "pushSecretToVerifiedDevices").mockResolvedValue();
 
             async function createSecretStorageKey() {
                 return {
@@ -795,7 +842,7 @@ describe("RustCrypto", () => {
 
             await rustCrypto.resetKeyBackup();
 
-            const storeSpy = jest.spyOn(secretStorage, "store");
+            const storeSpy = vi.spyOn(secretStorage, "store");
 
             await rustCrypto.bootstrapSecretStorage({
                 createSecretStorageKey,
@@ -808,18 +855,19 @@ describe("RustCrypto", () => {
 
         it("bootstrapSecretStorage doesn't try to save megolm backup key not in cache", async () => {
             const mockOlmMachine = {
-                isBackupEnabled: jest.fn().mockResolvedValue(false),
-                sign: jest.fn().mockResolvedValue({
-                    asJSON: jest.fn().mockReturnValue("{}"),
+                isBackupEnabled: vi.fn().mockResolvedValue(false),
+                sign: vi.fn().mockResolvedValue({
+                    asJSON: vi.fn().mockReturnValue("{}"),
                 }),
-                saveBackupDecryptionKey: jest.fn(),
-                exportCrossSigningKeys: jest.fn().mockResolvedValue({
+                saveBackupDecryptionKey: vi.fn(),
+                enableBackupV1: vi.fn(),
+                exportCrossSigningKeys: vi.fn().mockResolvedValue({
                     masterKey: "sosecret",
                     userSigningKey: "secrets",
                     self_signing_key: "ssshhh",
                 }),
-                getBackupKeys: jest.fn().mockResolvedValue({}),
-                verifyBackup: jest.fn().mockResolvedValue({ trusted: jest.fn().mockReturnValue(false) }),
+                getBackupKeys: vi.fn().mockResolvedValue({}),
+                verifyBackup: vi.fn().mockResolvedValue({ trusted: vi.fn().mockReturnValue(false) }),
             } as unknown as OlmMachine;
 
             const rustCrypto = new RustCrypto(
@@ -829,9 +877,10 @@ describe("RustCrypto", () => {
                 TEST_USER,
                 TEST_DEVICE_ID,
                 secretStorage,
-                {} as CryptoCallbacks,
+                {},
                 false,
             );
+            vi.spyOn(rustCrypto, "pushSecretToVerifiedDevices").mockResolvedValue();
 
             async function createSecretStorageKey() {
                 return {
@@ -842,7 +891,7 @@ describe("RustCrypto", () => {
 
             await rustCrypto.resetKeyBackup();
 
-            const storeSpy = jest.spyOn(secretStorage, "store");
+            const storeSpy = vi.spyOn(secretStorage, "store");
 
             await rustCrypto.bootstrapSecretStorage({
                 createSecretStorageKey,
@@ -856,8 +905,8 @@ describe("RustCrypto", () => {
 
     it("getSecretStorageStatus", async () => {
         const mockSecretStorage = {
-            getDefaultKeyId: jest.fn().mockResolvedValue("blah"),
-            isStored: jest.fn().mockResolvedValue({ blah: {} }),
+            getDefaultKeyId: vi.fn().mockResolvedValue("blah"),
+            isStored: vi.fn().mockResolvedValue({ blah: {} }),
         } as unknown as Mocked<ServerSideSecretStorage>;
         const rustCrypto = await makeTestRustCrypto(undefined, undefined, undefined, mockSecretStorage);
         await expect(rustCrypto.getSecretStorageStatus()).resolves.toEqual({
@@ -873,8 +922,8 @@ describe("RustCrypto", () => {
 
     it("isSecretStorageReady", async () => {
         const mockSecretStorage = {
-            getDefaultKeyId: jest.fn().mockResolvedValue(null),
-            isStored: jest.fn().mockResolvedValue(null),
+            getDefaultKeyId: vi.fn().mockResolvedValue(null),
+            isStored: vi.fn().mockResolvedValue(null),
         } as unknown as Mocked<ServerSideSecretStorage>;
         const rustCrypto = await makeTestRustCrypto(undefined, undefined, undefined, mockSecretStorage);
         await expect(rustCrypto.isSecretStorageReady()).resolves.toBe(false);
@@ -917,14 +966,14 @@ describe("RustCrypto", () => {
             // returns objects from outgoingRequestQueue
             outgoingRequestQueue = [];
             olmMachine = {
-                outgoingRequests: jest.fn().mockImplementation(() => {
+                outgoingRequests: vi.fn().mockImplementation(() => {
                     return Promise.resolve(outgoingRequestQueue.shift() ?? []);
                 }),
-                close: jest.fn(),
+                close: vi.fn(),
             } as unknown as Mocked<RustSdkCryptoJs.OlmMachine>;
 
             outgoingRequestProcessor = {
-                makeOutgoingRequest: jest.fn(),
+                makeOutgoingRequest: vi.fn(),
             } as unknown as Mocked<OutgoingRequestProcessor>;
 
             const logger = new DebugLogger(debug("matrix-js-sdk:test:RustCrypto"));
@@ -937,7 +986,7 @@ describe("RustCrypto", () => {
                 TEST_USER,
                 TEST_DEVICE_ID,
                 {} as ServerSideSecretStorage,
-                {} as CryptoCallbacks,
+                {},
             );
             rustCrypto["outgoingRequestProcessor"] = outgoingRequestProcessor;
             rustCrypto["outgoingRequestsManager"] = outgoingRequestsManager;
@@ -958,7 +1007,7 @@ describe("RustCrypto", () => {
         it("should go round the loop again if another sync completes while the first `outgoingRequests` is running", async () => {
             // the first call to `outgoingMessages` will return a promise which blocks for a while
             const firstOutgoingRequestsResolvers = Promise.withResolvers<Array<any>>();
-            mocked(olmMachine.outgoingRequests).mockReturnValueOnce(firstOutgoingRequestsResolvers.promise);
+            vi.mocked(olmMachine.outgoingRequests).mockReturnValueOnce(firstOutgoingRequestsResolvers.promise);
 
             // the second will return a KeysQueryRequest.
             const testReq = new KeysQueryRequest("1234", "{}");
@@ -1003,7 +1052,7 @@ describe("RustCrypto", () => {
             let keysUploadCount = 0;
             let deviceKeys: object;
             let deviceKeysAbsent = false;
-            outgoingRequestProcessor.makeOutgoingRequest = jest.fn(async (request, uiaCallback?) => {
+            outgoingRequestProcessor.makeOutgoingRequest = vi.fn(async (request, uiaCallback?) => {
                 let resp: any = {};
                 if (request instanceof RustSdkCryptoJs.KeysUploadRequest) {
                     if (keysUploadCount == 0) {
@@ -1046,7 +1095,7 @@ describe("RustCrypto", () => {
 
         beforeEach(() => {
             olmMachine = {
-                getRoomEventEncryptionInfo: jest.fn(),
+                getRoomEventEncryptionInfo: vi.fn(),
             } as unknown as Mocked<RustSdkCryptoJs.OlmMachine>;
             rustCrypto = new RustCrypto(
                 new DebugLogger(debug("matrix-js-sdk:test:RustCrypto")),
@@ -1055,7 +1104,7 @@ describe("RustCrypto", () => {
                 TEST_USER,
                 TEST_DEVICE_ID,
                 {} as ServerSideSecretStorage,
-                {} as CryptoCallbacks,
+                {},
             );
         });
 
@@ -1124,7 +1173,7 @@ describe("RustCrypto", () => {
             [RustSdkCryptoJs.ShieldColor.Red, EventShieldColour.RED],
         ])("gets the right shield color (%i)", async (rustShield, expectedShield) => {
             const mockEncryptionInfo = {
-                shieldState: jest.fn().mockReturnValue({ color: rustShield, message: undefined }),
+                shieldState: vi.fn().mockReturnValue({ color: rustShield, message: undefined }),
             } as unknown as RustSdkCryptoJs.EncryptionInfo;
             olmMachine.getRoomEventEncryptionInfo.mockResolvedValue(mockEncryptionInfo);
 
@@ -1157,7 +1206,6 @@ describe("RustCrypto", () => {
                 RustSdkCryptoJs.ShieldStateCode.UnknownDevice,
                 EventShieldReason.UNKNOWN_DEVICE,
             ],
-            ["Not encrypted.", RustSdkCryptoJs.ShieldStateCode.SentInClear, EventShieldReason.SENT_IN_CLEAR],
             [
                 "Encrypted by a previously-verified user who is no longer verified.",
                 RustSdkCryptoJs.ShieldStateCode.VerificationViolation,
@@ -1170,10 +1218,10 @@ describe("RustCrypto", () => {
             ],
         ])("gets the right shield reason (%s)", async (rustReason, rustCode, expectedReason) => {
             // suppress the warning from the unknown shield reason
-            jest.spyOn(console, "warn").mockImplementation(() => {});
+            vi.spyOn(console, "warn").mockImplementation(() => {});
 
             const mockEncryptionInfo = {
-                shieldState: jest
+                shieldState: vi
                     .fn()
                     .mockReturnValue({ color: RustSdkCryptoJs.ShieldColor.None, code: rustCode, message: rustReason }),
             } as unknown as RustSdkCryptoJs.EncryptionInfo;
@@ -1205,38 +1253,44 @@ describe("RustCrypto", () => {
         });
     });
 
+    /** Returns the test device as `rustCrypto` sees it. */
+    async function getTestDevice(rustCrypto: RustCrypto): Promise<Device> {
+        const devices = await rustCrypto.getUserDeviceInfo([testData.TEST_USER_ID]);
+        return devices.get(testData.TEST_USER_ID)!.get(testData.TEST_DEVICE_ID)!;
+    }
+
+    /** Makes a RustCrypto that has downloaded the keys of the test device, still unverified. */
+    async function makeTestRustCryptoWithTestDevice(): Promise<RustCrypto> {
+        const rustCrypto = await makeTestRustCrypto(
+            new MatrixHttpApi(new TypedEventEmitter<HttpApiEvent, HttpApiEventHandlerMap>(), {
+                baseUrl: "http://server/",
+                prefix: "",
+                onlyData: true,
+            }),
+            testData.TEST_USER_ID,
+        );
+
+        fetchMock.post("path:/_matrix/client/v3/keys/upload", { one_time_key_counts: {} });
+        fetchMock.post("path:/_matrix/client/v3/keys/query", {
+            device_keys: {
+                [testData.TEST_USER_ID]: {
+                    [testData.TEST_DEVICE_ID]: testData.SIGNED_TEST_DEVICE_DATA,
+                },
+            },
+        });
+        // call onSyncCompleted to kick off the outgoingRequestLoop and download the device list.
+        rustCrypto.onSyncCompleted({});
+
+        // before the call, the device should be unverified.
+        expect((await getTestDevice(rustCrypto)).verified).toEqual(DeviceVerification.Unverified);
+        return rustCrypto;
+    }
+
     describe("setDeviceVerified", () => {
         let rustCrypto: RustCrypto;
 
-        async function getTestDevice(): Promise<Device> {
-            const devices = await rustCrypto.getUserDeviceInfo([testData.TEST_USER_ID]);
-            return devices.get(testData.TEST_USER_ID)!.get(testData.TEST_DEVICE_ID)!;
-        }
-
         beforeEach(async () => {
-            rustCrypto = await makeTestRustCrypto(
-                new MatrixHttpApi(new TypedEventEmitter<HttpApiEvent, HttpApiEventHandlerMap>(), {
-                    baseUrl: "http://server/",
-                    prefix: "",
-                    onlyData: true,
-                }),
-                testData.TEST_USER_ID,
-            );
-
-            fetchMock.post("path:/_matrix/client/v3/keys/upload", { one_time_key_counts: {} });
-            fetchMock.post("path:/_matrix/client/v3/keys/query", {
-                device_keys: {
-                    [testData.TEST_USER_ID]: {
-                        [testData.TEST_DEVICE_ID]: testData.SIGNED_TEST_DEVICE_DATA,
-                    },
-                },
-            });
-            // call onSyncCompleted to kick off the outgoingRequestLoop and download the device list.
-            rustCrypto.onSyncCompleted({});
-
-            // before the call, the device should be unverified.
-            const device = await getTestDevice();
-            expect(device.verified).toEqual(DeviceVerification.Unverified);
+            rustCrypto = await makeTestRustCryptoWithTestDevice();
         });
 
         it("should throw an error for an unknown device", async () => {
@@ -1247,15 +1301,54 @@ describe("RustCrypto", () => {
             await rustCrypto.setDeviceVerified(testData.TEST_USER_ID, testData.TEST_DEVICE_ID);
 
             // and confirm that the device is now verified
-            expect((await getTestDevice()).verified).toEqual(DeviceVerification.Verified);
+            expect((await getTestDevice(rustCrypto)).verified).toEqual(DeviceVerification.Verified);
         });
 
         it("should mark a verified device as unverified", async () => {
             await rustCrypto.setDeviceVerified(testData.TEST_USER_ID, testData.TEST_DEVICE_ID);
-            expect((await getTestDevice()).verified).toEqual(DeviceVerification.Verified);
+            expect((await getTestDevice(rustCrypto)).verified).toEqual(DeviceVerification.Verified);
 
             await rustCrypto.setDeviceVerified(testData.TEST_USER_ID, testData.TEST_DEVICE_ID, false);
-            expect((await getTestDevice()).verified).toEqual(DeviceVerification.Unverified);
+            expect((await getTestDevice(rustCrypto)).verified).toEqual(DeviceVerification.Unverified);
+        });
+    });
+
+    describe("setDeviceBlocked", () => {
+        let rustCrypto: RustCrypto;
+
+        beforeEach(async () => {
+            rustCrypto = await makeTestRustCryptoWithTestDevice();
+        });
+
+        it("should throw an error for an unknown device", async () => {
+            await expect(rustCrypto.setDeviceBlocked(testData.TEST_USER_ID, "xxy")).rejects.toThrow("Unknown device");
+        });
+
+        it("should block a device, and report it in the verification status", async () => {
+            await rustCrypto.setDeviceBlocked(testData.TEST_USER_ID, testData.TEST_DEVICE_ID);
+
+            expect((await getTestDevice(rustCrypto)).verified).toEqual(DeviceVerification.Blocked);
+            const status = await rustCrypto.getDeviceVerificationStatus(testData.TEST_USER_ID, testData.TEST_DEVICE_ID);
+            expect(status?.blocked).toBe(true);
+            expect(status?.isVerified()).toBe(false);
+        });
+
+        it("should unblock a blocked device", async () => {
+            await rustCrypto.setDeviceBlocked(testData.TEST_USER_ID, testData.TEST_DEVICE_ID);
+            await rustCrypto.setDeviceBlocked(testData.TEST_USER_ID, testData.TEST_DEVICE_ID, false);
+
+            expect((await getTestDevice(rustCrypto)).verified).toEqual(DeviceVerification.Unverified);
+            const status = await rustCrypto.getDeviceVerificationStatus(testData.TEST_USER_ID, testData.TEST_DEVICE_ID);
+            expect(status?.blocked).toBe(false);
+        });
+
+        it("should be replaced by setDeviceVerified, and replace it", async () => {
+            await rustCrypto.setDeviceVerified(testData.TEST_USER_ID, testData.TEST_DEVICE_ID);
+            await rustCrypto.setDeviceBlocked(testData.TEST_USER_ID, testData.TEST_DEVICE_ID);
+            expect((await getTestDevice(rustCrypto)).verified).toEqual(DeviceVerification.Blocked);
+
+            await rustCrypto.setDeviceVerified(testData.TEST_USER_ID, testData.TEST_DEVICE_ID, false);
+            expect((await getTestDevice(rustCrypto)).verified).toEqual(DeviceVerification.Unverified);
         });
     });
 
@@ -1265,7 +1358,7 @@ describe("RustCrypto", () => {
 
         beforeEach(() => {
             olmMachine = {
-                getDevice: jest.fn(),
+                getDevice: vi.fn(),
             } as unknown as Mocked<RustSdkCryptoJs.OlmMachine>;
             rustCrypto = new RustCrypto(
                 new DebugLogger(debug("matrix-js-sdk:test:RustCrypto")),
@@ -1274,16 +1367,17 @@ describe("RustCrypto", () => {
                 TEST_USER,
                 TEST_DEVICE_ID,
                 {} as ServerSideSecretStorage,
-                {} as CryptoCallbacks,
+                {},
             );
         });
 
         it("should call getDevice", async () => {
             olmMachine.getDevice.mockResolvedValue({
-                free: jest.fn(),
-                isCrossSigningTrusted: jest.fn().mockReturnValue(false),
-                isLocallyTrusted: jest.fn().mockReturnValue(false),
-                isCrossSignedByOwner: jest.fn().mockReturnValue(false),
+                free: vi.fn(),
+                isCrossSigningTrusted: vi.fn().mockReturnValue(false),
+                isLocallyTrusted: vi.fn().mockReturnValue(false),
+                isBlacklisted: vi.fn().mockReturnValue(false),
+                isCrossSignedByOwner: vi.fn().mockReturnValue(false),
             } as unknown as RustSdkCryptoJs.Device);
             const res = await rustCrypto.getDeviceVerificationStatus("@user:domain", "device");
             expect(olmMachine.getDevice.mock.calls[0][0].toString()).toEqual("@user:domain");
@@ -1392,8 +1486,7 @@ describe("RustCrypto", () => {
     });
 
     it("should wait for a keys/query before returning devices", async () => {
-        // We want to use fake timers, but the wasm bindings of matrix-sdk-crypto rely on a working `queueMicrotask`.
-        jest.useFakeTimers({ doNotFake: ["queueMicrotask"] });
+        vi.useFakeTimers();
 
         fetchMock.post("path:/_matrix/client/v3/keys/upload", { one_time_key_counts: {} });
         fetchMock.post("path:/_matrix/client/v3/keys/query", {
@@ -1419,7 +1512,7 @@ describe("RustCrypto", () => {
     });
 
     it("should emit events on device changes", async () => {
-        jest.useFakeTimers({ doNotFake: ["queueMicrotask"] });
+        vi.useFakeTimers();
 
         fetchMock.post("path:/_matrix/client/v3/keys/upload", { one_time_key_counts: {} });
         fetchMock.post("path:/_matrix/client/v3/keys/query", {
@@ -1431,9 +1524,9 @@ describe("RustCrypto", () => {
         });
 
         const rustCrypto = await makeTestRustCrypto(makeMatrixHttpApi(), testData.TEST_USER_ID);
-        const willUpdateCallback = jest.fn();
+        const willUpdateCallback = vi.fn();
         rustCrypto.on(CryptoEvent.WillUpdateDevices, willUpdateCallback);
-        const devicesUpdatedCallback = jest.fn();
+        const devicesUpdatedCallback = vi.fn();
         rustCrypto.on(CryptoEvent.DevicesUpdated, devicesUpdatedCallback);
 
         rustCrypto.onSyncCompleted({});
@@ -1460,7 +1553,7 @@ describe("RustCrypto", () => {
             const rustCrypto = await makeTestRustCrypto();
             await rustCrypto.storeSessionBackupPrivateKey(
                 new TextEncoder().encode(key),
-                testData.SIGNED_BACKUP_DATA.version!,
+                testData.SIGNED_BACKUP_DATA.version,
             );
             const fetched = await rustCrypto.getSessionBackupPrivateKey();
             expect(new TextDecoder().decode(fetched!)).toEqual(key);
@@ -1508,7 +1601,7 @@ describe("RustCrypto", () => {
 
         beforeEach(() => {
             olmMachine = {
-                getIdentity: jest.fn(),
+                getIdentity: vi.fn(),
             } as unknown as Mocked<RustSdkCryptoJs.OlmMachine>;
             rustCrypto = new RustCrypto(
                 new DebugLogger(debug("matrix-js-sdk:test:RustCrypto")),
@@ -1517,12 +1610,13 @@ describe("RustCrypto", () => {
                 TEST_USER,
                 TEST_DEVICE_ID,
                 {} as ServerSideSecretStorage,
-                {} as CryptoCallbacks,
+                {},
             );
         });
 
         it("returns an unverified UserVerificationStatus when there is no UserIdentity", async () => {
             const userVerificationStatus = await rustCrypto.getUserVerificationStatus(testData.TEST_USER_ID);
+            expect(userVerificationStatus.known).toBe(false);
             expect(userVerificationStatus.isVerified()).toBeFalsy();
             expect(userVerificationStatus.isTofu()).toBeFalsy();
             expect(userVerificationStatus.isCrossSigningVerified()).toBeFalsy();
@@ -1531,12 +1625,13 @@ describe("RustCrypto", () => {
 
         it("returns a verified UserVerificationStatus when the UserIdentity is verified", async () => {
             olmMachine.getIdentity.mockResolvedValue({
-                free: jest.fn(),
-                isVerified: jest.fn().mockReturnValue(true),
-                wasPreviouslyVerified: jest.fn().mockReturnValue(true),
-            });
+                free: vi.fn(),
+                isVerified: vi.fn().mockReturnValue(true),
+                wasPreviouslyVerified: vi.fn().mockReturnValue(true),
+            } as unknown as OtherUserIdentity);
 
             const userVerificationStatus = await rustCrypto.getUserVerificationStatus(testData.TEST_USER_ID);
+            expect(userVerificationStatus.known).toBe(true);
             expect(userVerificationStatus.isVerified()).toBeTruthy();
             expect(userVerificationStatus.isTofu()).toBeFalsy();
             expect(userVerificationStatus.isCrossSigningVerified()).toBeTruthy();
@@ -1550,7 +1645,7 @@ describe("RustCrypto", () => {
         beforeEach(async () => {
             const secretStorageCallbacks = {
                 getSecretStorageKey: async (keys: any, name: string) => {
-                    return [[...Object.keys(keys.keys)][0], new Uint8Array(32)];
+                    return [Object.keys(keys.keys)[0], new Uint8Array(32)];
                 },
             } as SecretStorageCallbacks;
             const secretStorage = new ServerSideSecretStorageImpl(new DummyAccountDataClient(), secretStorageCallbacks);
@@ -1573,7 +1668,7 @@ describe("RustCrypto", () => {
         });
 
         it("throws an error for our own user", async () => {
-            jest.useRealTimers();
+            vi.useRealTimers();
             const e2eKeyReceiver = new E2EKeyReceiver("http://server");
             const e2eKeyResponder = new E2EKeyResponder("http://server");
             e2eKeyResponder.addKeyReceiver(TEST_USER, e2eKeyReceiver);
@@ -1587,7 +1682,7 @@ describe("RustCrypto", () => {
     describe("withdraw verification", () => {
         function createTestSetup(): { olmMachine: Mocked<RustSdkCryptoJs.OlmMachine>; rustCrypto: RustCrypto } {
             const olmMachine = {
-                getIdentity: jest.fn(),
+                getIdentity: vi.fn(),
             } as unknown as Mocked<RustSdkCryptoJs.OlmMachine>;
             const rustCrypto = new RustCrypto(
                 new DebugLogger(debug("matrix-js-sdk:test:RustCrypto")),
@@ -1596,7 +1691,7 @@ describe("RustCrypto", () => {
                 TEST_USER,
                 TEST_DEVICE_ID,
                 {} as ServerSideSecretStorage,
-                {} as CryptoCallbacks,
+                {},
             );
             return { olmMachine, rustCrypto };
         }
@@ -1611,7 +1706,7 @@ describe("RustCrypto", () => {
         it("Calls withdraw for other identity", async () => {
             const { olmMachine, rustCrypto } = createTestSetup();
             const identity = {
-                withdrawVerification: jest.fn(),
+                withdrawVerification: vi.fn(),
             } as unknown as Mocked<RustSdkCryptoJs.OtherUserIdentity>;
 
             olmMachine.getIdentity.mockResolvedValue(identity);
@@ -1624,7 +1719,7 @@ describe("RustCrypto", () => {
         it("Calls withdraw for own identity", async () => {
             const { olmMachine, rustCrypto } = createTestSetup();
             const ownIdentity = {
-                withdrawVerification: jest.fn(),
+                withdrawVerification: vi.fn(),
             } as unknown as Mocked<RustSdkCryptoJs.OwnUserIdentity>;
 
             olmMachine.getIdentity.mockResolvedValue(ownIdentity);
@@ -1639,7 +1734,7 @@ describe("RustCrypto", () => {
         it("is started when rust crypto is created", async () => {
             // `RustCrypto.checkKeyBackupAndEnable` async call is made in background in the RustCrypto constructor.
             // We don't have an instance of the rust crypto yet, we spy directly in the prototype.
-            const spyCheckKeyBackupAndEnable = jest
+            const spyCheckKeyBackupAndEnable = vi
                 .spyOn(RustCrypto.prototype, "checkKeyBackupAndEnable")
                 .mockResolvedValue({} as KeyBackupCheck);
 
@@ -1653,12 +1748,12 @@ describe("RustCrypto", () => {
             fetchMock.get("path:/_matrix/client/v3/room_keys/version", testData.SIGNED_BACKUP_DATA);
 
             const olmMachine = {
-                getIdentity: jest.fn(),
+                getIdentity: vi.fn(),
                 // Force the backup to be trusted by the olmMachine
-                verifyBackup: jest.fn().mockResolvedValue({ trusted: jest.fn().mockReturnValue(true) }),
-                isBackupEnabled: jest.fn().mockReturnValue(true),
-                getBackupKeys: jest.fn(),
-                enableBackupV1: jest.fn(),
+                verifyBackup: vi.fn().mockResolvedValue({ trusted: vi.fn().mockReturnValue(true) }),
+                isBackupEnabled: vi.fn().mockReturnValue(true),
+                getBackupKeys: vi.fn(),
+                enableBackupV1: vi.fn(),
             } as unknown as Mocked<RustSdkCryptoJs.OlmMachine>;
 
             const rustCrypto = new RustCrypto(
@@ -1668,7 +1763,7 @@ describe("RustCrypto", () => {
                 testData.TEST_USER_ID,
                 testData.TEST_DEVICE_ID,
                 {} as ServerSideSecretStorage,
-                {} as CryptoCallbacks,
+                {},
             );
 
             // Wait for the key backup to be available
@@ -1683,7 +1778,7 @@ describe("RustCrypto", () => {
             const rustCrypto = await makeTestRustCrypto();
             const olmMachine: OlmMachine = rustCrypto["olmMachine"];
 
-            const backupVersion = testData.SIGNED_BACKUP_DATA.version!;
+            const backupVersion = testData.SIGNED_BACKUP_DATA.version;
             await olmMachine.enableBackupV1(
                 (testData.SIGNED_BACKUP_DATA.auth_data as Curve25519AuthData).public_key,
                 backupVersion,
@@ -1726,7 +1821,7 @@ describe("RustCrypto", () => {
             const rustCrypto = await makeTestRustCrypto();
             const olmMachine: OlmMachine = rustCrypto["olmMachine"];
 
-            const backupVersion = testData.SIGNED_BACKUP_DATA.version!;
+            const backupVersion = testData.SIGNED_BACKUP_DATA.version;
             await olmMachine.enableBackupV1(
                 (testData.SIGNED_BACKUP_DATA.auth_data as Curve25519AuthData).public_key,
                 backupVersion,
@@ -1735,7 +1830,7 @@ describe("RustCrypto", () => {
             const backup = Array.from(testData.MEGOLM_SESSION_DATA_ARRAY);
             // in addition to correct keys, we restore an invalid key
             backup.push({ room_id: "!roomid", session_id: "sessionid" } as IMegolmSessionData);
-            const progressCallback = jest.fn();
+            const progressCallback = vi.fn();
             await rustCrypto.importBackedUpRoomKeys(backup, backupVersion, { progressCallback });
             expect(progressCallback).toHaveBeenCalledWith({
                 total: 3,
@@ -1756,7 +1851,7 @@ describe("RustCrypto", () => {
                 fetchMock.get("path:/_matrix/client/v3/room_keys/version", testData.SIGNED_BACKUP_DATA);
 
                 const rustCrypto = await makeTestRustCrypto(makeMatrixHttpApi());
-                await expect(rustCrypto.getKeyBackupInfo()).resolves.toStrictEqual(testData.SIGNED_BACKUP_DATA);
+                await expect(rustCrypto.getKeyBackupInfo()).resolves.toMatchObject(testData.SIGNED_BACKUP_DATA);
             });
 
             it("should return null if not available", async () => {
@@ -1769,8 +1864,7 @@ describe("RustCrypto", () => {
     describe("device dehydration", () => {
         it("should detect if dehydration is supported", async () => {
             const rustCrypto = await makeTestRustCrypto(makeMatrixHttpApi());
-            fetchMock.config.overwriteRoutes = true;
-            fetchMock.get("path:/_matrix/client/unstable/org.matrix.msc3814.v1/dehydrated_device", {
+            fetchMock.getOnce("path:/_matrix/client/unstable/org.matrix.msc3814.v1/dehydrated_device", {
                 status: 404,
                 body: {
                     errcode: "M_UNRECOGNIZED",
@@ -1778,7 +1872,7 @@ describe("RustCrypto", () => {
                 },
             });
             expect(await rustCrypto.isDehydrationSupported()).toBe(false);
-            fetchMock.get("path:/_matrix/client/unstable/org.matrix.msc3814.v1/dehydrated_device", {
+            fetchMock.getOnce("path:/_matrix/client/unstable/org.matrix.msc3814.v1/dehydrated_device", {
                 status: 404,
                 body: {
                     errcode: "M_NOT_FOUND",
@@ -1786,7 +1880,7 @@ describe("RustCrypto", () => {
                 },
             });
             expect(await rustCrypto.isDehydrationSupported()).toBe(true);
-            fetchMock.get("path:/_matrix/client/unstable/org.matrix.msc3814.v1/dehydrated_device", {
+            fetchMock.getOnce("path:/_matrix/client/unstable/org.matrix.msc3814.v1/dehydrated_device", {
                 device_id: "DEVICE_ID",
                 device_data: "data",
             });
@@ -1794,11 +1888,9 @@ describe("RustCrypto", () => {
         });
 
         it("should load the dehydration key from SSSS if available", async () => {
-            fetchMock.config.overwriteRoutes = true;
-
             const secretStorageCallbacks = {
                 getSecretStorageKey: async (keys: any, name: string) => {
-                    return [[...Object.keys(keys.keys)][0], new Uint8Array(32)];
+                    return [Object.keys(keys.keys)[0], new Uint8Array(32)];
                 },
             } as SecretStorageCallbacks;
             const secretStorage = new ServerSideSecretStorageImpl(new DummyAccountDataClient(), secretStorageCallbacks);
@@ -1831,8 +1923,8 @@ describe("RustCrypto", () => {
             });
 
             // we need to process a sync so that the OlmMachine will upload keys
-            await rustCrypto1.preprocessToDeviceMessages([]);
-            await rustCrypto1.onSyncCompleted({});
+            await rustCrypto1.processSyncChanges({ toDeviceEvents: [], oneTimeKeysCounts: {} });
+            rustCrypto1.onSyncCompleted({});
 
             fetchMock.get("path:/_matrix/client/unstable/org.matrix.msc3814.v1/dehydrated_device", {
                 status: 404,
@@ -1842,16 +1934,29 @@ describe("RustCrypto", () => {
                 },
             });
             let dehydratedDeviceBody: any;
-            fetchMock.put("path:/_matrix/client/unstable/org.matrix.msc3814.v1/dehydrated_device", (_, opts) => {
-                dehydratedDeviceBody = JSON.parse(opts.body as string);
+            fetchMock.put("path:/_matrix/client/unstable/org.matrix.msc3814.v1/dehydrated_device", (callLog) => {
+                dehydratedDeviceBody = JSON.parse(callLog.options.body as string);
                 return {};
             });
             await rustCrypto1.startDehydration();
-            await rustCrypto1.stop();
+            rustCrypto1.stop();
+
+            fetchMock.mockReset();
+            fetchMock.get("path:/_matrix/client/v3/room_keys/version", {
+                status: 404,
+                body: {
+                    errcode: "M_NOT_FOUND",
+                    error: "Not found",
+                },
+            });
+            fetchMock.put("path:/_matrix/client/unstable/org.matrix.msc3814.v1/dehydrated_device", (callLog) => {
+                dehydratedDeviceBody = JSON.parse(callLog.options.body as string);
+                return {};
+            });
 
             // Create another RustCrypto, using the same SecretStorage, to
             // rehydrate the device.
-            const e2eKeyReceiver2 = new E2EKeyReceiver("http://server");
+            const e2eKeyReceiver2 = new E2EKeyReceiver("http://server", "2");
             const e2eKeyResponder2 = new E2EKeyResponder("http://server");
             e2eKeyResponder2.addKeyReceiver(TEST_USER, e2eKeyReceiver2);
 
@@ -1866,18 +1971,17 @@ describe("RustCrypto", () => {
             await rustCrypto2.bootstrapCrossSigning({ setupNewCrossSigning: true });
 
             // we need to process a sync so that the OlmMachine will upload keys
-            await rustCrypto2.preprocessToDeviceMessages([]);
-            await rustCrypto2.onSyncCompleted({});
+            await rustCrypto2.processSyncChanges({ toDeviceEvents: [], oneTimeKeysCounts: {} });
+            rustCrypto2.onSyncCompleted({});
 
             fetchMock.get("path:/_matrix/client/unstable/org.matrix.msc3814.v1/dehydrated_device", {
                 device_id: dehydratedDeviceBody.device_id,
                 device_data: dehydratedDeviceBody.device_data,
             });
-            fetchMock.post(
+            fetchMock.get(
                 `path:/_matrix/client/unstable/org.matrix.msc3814.v1/dehydrated_device/${encodeURIComponent(dehydratedDeviceBody.device_id)}/events`,
                 {
                     events: [],
-                    next_batch: "token",
                 },
             );
 
@@ -1885,8 +1989,8 @@ describe("RustCrypto", () => {
             // means that the device was successfully rehydrated.
             const rehydrationCompletedPromise = emitPromise(rustCrypto2, CryptoEvent.RehydrationCompleted);
             await rustCrypto2.startDehydration();
-            await rehydrationCompletedPromise;
-            await rustCrypto2.stop();
+            await expect(rehydrationCompletedPromise).resolves.toBeTruthy();
+            rustCrypto2.stop();
         });
 
         describe("start dehydration options", () => {
@@ -1896,7 +2000,7 @@ describe("RustCrypto", () => {
 
             // Function that is called when `GET /dehydrated_device` is called
             // (i.e. when we try to rehydrate a device)
-            const getDehydratedDeviceMock = jest.fn(() => {
+            const getDehydratedDeviceMock = vi.fn(() => {
                 if (dehydratedDeviceInfo) {
                     return {
                         status: 200,
@@ -1914,8 +2018,8 @@ describe("RustCrypto", () => {
             });
             // Function that is called when `PUT /dehydrated_device` is called
             // (i.e. when we create a new dehydrated device)
-            const putDehydratedDeviceMock = jest.fn((path, opts) => {
-                const content = JSON.parse(opts.body as string);
+            const putDehydratedDeviceMock = vi.fn((callLog: CallLog) => {
+                const content = JSON.parse(callLog.options.body as string);
                 dehydratedDeviceInfo = {
                     device_id: content.device_id,
                     device_data: content.device_data,
@@ -1929,10 +2033,13 @@ describe("RustCrypto", () => {
             });
 
             beforeEach(async () => {
+                fetchMock.hardReset();
+                fetchMock.mockGlobal();
+
                 // Set up a RustCrypto object with secret storage and cross-signing.
                 const secretStorageCallbacks = {
                     getSecretStorageKey: async (keys: any, name: string) => {
-                        return [[...Object.keys(keys.keys)][0], new Uint8Array(32)];
+                        return [Object.keys(keys.keys)[0], new Uint8Array(32)];
                     },
                 } as SecretStorageCallbacks;
                 secretStorage = new ServerSideSecretStorageImpl(new DummyAccountDataClient(), secretStorageCallbacks);
@@ -1963,8 +2070,8 @@ describe("RustCrypto", () => {
                     setupNewKeyBackup: false,
                 });
                 // we need to process a sync so that the OlmMachine will upload keys
-                await rustCrypto.preprocessToDeviceMessages([]);
-                await rustCrypto.onSyncCompleted({});
+                await rustCrypto.processSyncChanges({ toDeviceEvents: [], oneTimeKeysCounts: {} });
+                rustCrypto.onSyncCompleted({});
 
                 // set up mocks needed for device dehydration
                 dehydratedDeviceInfo = undefined;
@@ -1976,11 +2083,10 @@ describe("RustCrypto", () => {
                     "path:/_matrix/client/unstable/org.matrix.msc3814.v1/dehydrated_device",
                     putDehydratedDeviceMock,
                 );
-                fetchMock.post(/_matrix\/client\/unstable\/org.matrix.msc3814.v1\/dehydrated_device\/.*\/events/, {
+                fetchMock.get(/_matrix\/client\/unstable\/org.matrix.msc3814.v1\/dehydrated_device\/.*\/events/, {
                     status: 200,
                     body: {
                         events: [],
-                        next_batch: "foo",
                     },
                 });
                 getDehydratedDeviceMock.mockClear();
@@ -2066,14 +2172,40 @@ describe("RustCrypto", () => {
                 // ... and we should create a new dehydration key.
                 expect(await secretStorage.get("org.matrix.msc3814")).not.toEqual(origDehydrationKey);
             });
+
+            it("should push the dehydration key to verified devices when it is reset", async () => {
+                const pushSpy = vi.spyOn(rustCrypto, "pushSecretToVerifiedDevices").mockResolvedValue();
+
+                await rustCrypto.startDehydration({ createNewKey: true });
+
+                expect(pushSpy).toHaveBeenCalledExactlyOnceWith("org.matrix.msc3814");
+            });
+
+            it("should not push the dehydration key if it is unchanged", async () => {
+                await setUpInitialDehydratedDevice();
+                const pushSpy = vi.spyOn(rustCrypto, "pushSecretToVerifiedDevices").mockResolvedValue();
+
+                await rustCrypto.startDehydration();
+
+                expect(pushSpy).not.toHaveBeenCalled();
+            });
+
+            it("should still reset the dehydration key if pushing it fails", async () => {
+                const origDehydrationKey = await setUpInitialDehydratedDevice();
+                vi.spyOn(rustCrypto, "pushSecretToVerifiedDevices").mockRejectedValue(new Error("claim failed"));
+
+                await rustCrypto.startDehydration({ createNewKey: true });
+
+                expect(putDehydratedDeviceMock).toHaveBeenCalled();
+                expect(await secretStorage.get("org.matrix.msc3814")).not.toEqual(origDehydrationKey);
+            });
         });
 
         it("should handle errors when deleting a dehydrated device", async () => {
             const rustCrypto = await makeTestRustCrypto(makeMatrixHttpApi());
             const dehydratedDeviceManager = rustCrypto["dehydratedDeviceManager"];
-            fetchMock.config.overwriteRoutes = true;
             // if the server doesn't support dehydrated devices, delete should succeed without throwing an error
-            fetchMock.delete("path:/_matrix/client/unstable/org.matrix.msc3814.v1/dehydrated_device", {
+            fetchMock.deleteOnce("path:/_matrix/client/unstable/org.matrix.msc3814.v1/dehydrated_device", {
                 status: 404,
                 body: {
                     errcode: "M_UNRECOGNIZED",
@@ -2083,7 +2215,7 @@ describe("RustCrypto", () => {
             await dehydratedDeviceManager.delete();
 
             // if there is no dehydrated device, delete should succeed without throwing an error
-            fetchMock.delete("path:/_matrix/client/unstable/org.matrix.msc3814.v1/dehydrated_device", {
+            fetchMock.deleteOnce("path:/_matrix/client/unstable/org.matrix.msc3814.v1/dehydrated_device", {
                 status: 404,
                 body: {
                     errcode: "M_NOT_FOUND",
@@ -2093,7 +2225,7 @@ describe("RustCrypto", () => {
             await dehydratedDeviceManager.delete();
 
             // for any other error response, delete should throw an error
-            fetchMock.delete("path:/_matrix/client/unstable/org.matrix.msc3814.v1/dehydrated_device", {
+            fetchMock.deleteOnce("path:/_matrix/client/unstable/org.matrix.msc3814.v1/dehydrated_device", {
                 status: 400,
                 body: {
                     errcode: "M_UNKNOWN",
@@ -2151,7 +2283,7 @@ describe("RustCrypto", () => {
                 new RustSdkCryptoJs.UserId(testData.TEST_USER_ID),
                 new RustSdkCryptoJs.DeviceId(testData.TEST_DEVICE_ID),
             );
-            jest.spyOn(OlmMachine, "initFromStore").mockResolvedValue(testOlmMachine);
+            vi.spyOn(OlmMachine, "initFromStore").mockResolvedValue(testOlmMachine);
             rustCrypto = await makeTestRustCrypto();
             expect(OlmMachine.initFromStore).toHaveBeenCalled();
         });
@@ -2163,8 +2295,8 @@ describe("RustCrypto", () => {
         const payload = { hello: "world" };
 
         it("returns empty batch if devices not known", async () => {
-            const getMissingSessions = jest.spyOn(testOlmMachine, "getMissingSessions");
-            const getDevice = jest.spyOn(testOlmMachine, "getDevice");
+            const getMissingSessions = vi.spyOn(testOlmMachine, "getMissingSessions");
+            const getDevice = vi.spyOn(testOlmMachine, "getDevice");
             const batch = await rustCrypto.encryptToDeviceMessages(
                 "m.test.type",
                 [
@@ -2264,11 +2396,11 @@ describe("RustCrypto", () => {
         let secretStorage: ServerSideSecretStorage;
         beforeEach(() => {
             secretStorage = {
-                setDefaultKeyId: jest.fn().mockResolvedValue(undefined),
-                hasKey: jest.fn().mockResolvedValue(false),
-                getKey: jest.fn().mockResolvedValue(null),
-                store: jest.fn().mockResolvedValue(undefined),
-                getDefaultKeyId: jest.fn().mockResolvedValue("defaultKeyId"),
+                setDefaultKeyId: vi.fn().mockResolvedValue(undefined),
+                hasKey: vi.fn().mockResolvedValue(false),
+                getKey: vi.fn().mockResolvedValue(null),
+                store: vi.fn().mockResolvedValue(undefined),
+                getDefaultKeyId: vi.fn().mockResolvedValue("defaultKeyId"),
             } as unknown as ServerSideSecretStorage;
 
             fetchMock.post("path:/_matrix/client/v3/keys/upload", { one_time_key_counts: {} });
@@ -2284,7 +2416,12 @@ describe("RustCrypto", () => {
             });
             // If the backup is deleted, we will return an empty object
             fetchMock.get("path:/_matrix/client/v3/room_keys/version", () => {
-                return backupIsDeleted ? {} : testData.SIGNED_BACKUP_DATA;
+                return backupIsDeleted
+                    ? {
+                          status: 404,
+                          body: { errcode: "M_NOT_FOUND" },
+                      }
+                    : testData.SIGNED_BACKUP_DATA;
             });
 
             let dehydratedDeviceIsDeleted = false;
@@ -2294,24 +2431,25 @@ describe("RustCrypto", () => {
             });
 
             // A new key backup should be created after the reset
-            let newKeyBackupInfo!: KeyBackupInfo;
-            fetchMock.post("path:/_matrix/client/v3/room_keys/version", (res, options) => {
-                newKeyBackupInfo = JSON.parse(options.body as string);
+            let newKeyBackupInfo!: NewKeyBackupInfo;
+            fetchMock.post("path:/_matrix/client/v3/room_keys/version", (callLog) => {
+                newKeyBackupInfo = JSON.parse(callLog.options.body as string);
                 return { version: "2" };
             });
 
             // We consider the key backup as trusted
-            jest.spyOn(RustBackupManager.prototype, "isKeyBackupTrusted").mockResolvedValue({
+            vi.spyOn(RustBackupManager.prototype, "isKeyBackupTrusted").mockResolvedValue({
                 trusted: true,
                 matchesDecryptionKey: true,
             });
 
             const rustCrypto = await makeTestRustCrypto(makeMatrixHttpApi(), undefined, undefined, secretStorage);
+            vi.spyOn(rustCrypto, "pushSecretToVerifiedDevices").mockResolvedValue();
 
             // We have a key backup
             await waitFor(async () => expect(await rustCrypto.getActiveSessionBackupVersion()).not.toBeNull());
 
-            const authUploadDeviceSigningKeys = jest.fn();
+            const authUploadDeviceSigningKeys = vi.fn();
             await rustCrypto.resetEncryption(authUploadDeviceSigningKeys);
 
             // The secrets in 4S should be deleted
@@ -2327,14 +2465,40 @@ describe("RustCrypto", () => {
             // The dehydrated device was deleted
             expect(dehydratedDeviceIsDeleted).toBeTruthy();
         });
+
+        it("should leave backup, 4S and cross-signing alone if the authentication fails", async () => {
+            fetchMock.get("path:/_matrix/client/v3/room_keys/version", testData.SIGNED_BACKUP_DATA);
+            vi.spyOn(RustBackupManager.prototype, "isKeyBackupTrusted").mockResolvedValue({
+                trusted: true,
+                matchesDecryptionKey: true,
+            });
+
+            const rustCrypto = await makeTestRustCrypto(makeMatrixHttpApi(), undefined, undefined, secretStorage);
+            await waitFor(async () => expect(await rustCrypto.getActiveSessionBackupVersion()).not.toBeNull());
+
+            const authUploadDeviceSigningKeys = vi.fn().mockRejectedValue(new Error("auth cancelled"));
+            await expect(rustCrypto.resetEncryption(authUploadDeviceSigningKeys)).rejects.toThrow("auth cancelled");
+
+            // We deliberately haven't mocked any DELETE routes, so any attempts to delete backups, etc.
+            // would already have failed the test. The backup should therefore still be active.
+            expect(await rustCrypto.getActiveSessionBackupVersion()).toEqual(testData.SIGNED_BACKUP_DATA.version);
+
+            // Same with 4S.
+            expect(secretStorage.store).not.toHaveBeenCalled();
+            expect(secretStorage.setDefaultKeyId).not.toHaveBeenCalled();
+
+            // And the new cross-signing keys should not have been stored
+            const status = await rustCrypto["olmMachine"].crossSigningStatus();
+            expect(status.hasMaster).toBe(false);
+        });
     });
 
     describe("disableKeyStorage", () => {
         it("should disable key storage", async () => {
             const secretStorage = {
-                getDefaultKeyId: jest.fn().mockResolvedValue("bloop"),
-                setDefaultKeyId: jest.fn(),
-                store: jest.fn(),
+                getDefaultKeyId: vi.fn().mockResolvedValue("bloop"),
+                setDefaultKeyId: vi.fn(),
+                store: vi.fn(),
             } as unknown as ServerSideSecretStorage;
 
             fetchMock.get("path:/_matrix/client/v3/room_keys/version", testData.SIGNED_BACKUP_DATA);
@@ -2372,9 +2536,10 @@ describe("RustCrypto", () => {
 
         beforeEach(async () => {
             mockOlmMachine = {
-                queryKeysForUsers: jest.fn().mockReturnValue({}),
-                getReceivedRoomKeyBundleData: jest.fn(),
-                receiveRoomKeyBundle: jest.fn(),
+                queryKeysForUsers: vi.fn().mockReturnValue({}),
+                getReceivedRoomKeyBundleData: vi.fn(),
+                receiveRoomKeyBundle: vi.fn(),
+                clearRoomPendingKeyBundle: vi.fn(),
             } as unknown as Mocked<OlmMachine>;
 
             const http = new MatrixHttpApi(new TypedEventEmitter<HttpApiEvent, HttpApiEventHandlerMap>(), {
@@ -2390,7 +2555,7 @@ describe("RustCrypto", () => {
                 TEST_USER,
                 TEST_DEVICE_ID,
                 {} as ServerSideSecretStorage,
-                {} as CryptoCallbacks,
+                {},
             );
         });
 
@@ -2435,6 +2600,10 @@ describe("RustCrypto", () => {
             expect(mockOlmMachine.receiveRoomKeyBundle).toHaveBeenCalledTimes(1);
             expect(mockOlmMachine.receiveRoomKeyBundle.mock.calls[0][0]).toBe(bundleData);
             expect(mockOlmMachine.receiveRoomKeyBundle.mock.calls[0][1]).toEqual(new TextEncoder().encode("asdfghjkl"));
+
+            // It should also flag the room as not waiting for a key bundle
+            expect(mockOlmMachine.clearRoomPendingKeyBundle).toHaveBeenCalledTimes(1);
+            expect(mockOlmMachine.clearRoomPendingKeyBundle.mock.calls[0][0].toString()).toEqual("!room_id");
         });
     });
 
@@ -2483,9 +2652,7 @@ describe("RustCrypto", () => {
             // Then we throw
             const event = mockedEvent("!r:s.co", null, "m.key.verification.start");
 
-            await expect(async () => await rustCrypto.onLiveEventFromSync(event)).rejects.toThrow(
-                "missing sender in the event",
-            );
+            await expect(rustCrypto.onLiveEventFromSync(event)).rejects.toThrow("missing sender in the event");
 
             // And we do not fetch device details or handle the event
             expect(outgoingRequestProcessor.makeOutgoingRequest).not.toHaveBeenCalled();
@@ -2502,9 +2669,7 @@ describe("RustCrypto", () => {
             // Then we throw
             const event = mockedEvent(null, "@u:s.co", "m.key.verification.start");
 
-            await expect(async () => await rustCrypto.onLiveEventFromSync(event)).rejects.toThrow(
-                "missing roomId in the event",
-            );
+            await expect(rustCrypto.onLiveEventFromSync(event)).rejects.toThrow("missing roomId in the event");
 
             // And we do not fetch device details or handle the event
             expect(outgoingRequestProcessor.makeOutgoingRequest).not.toHaveBeenCalled();
@@ -2513,9 +2678,9 @@ describe("RustCrypto", () => {
 
         function mockedOlmMachine(): Mocked<OlmMachine> {
             return {
-                queryKeysForUsers: jest.fn(),
-                getVerificationRequest: jest.fn(),
-                receiveVerificationEvent: jest.fn(),
+                queryKeysForUsers: vi.fn(),
+                getVerificationRequest: vi.fn(),
+                receiveVerificationEvent: vi.fn(),
             } as unknown as Mocked<OlmMachine>;
         }
 
@@ -2530,7 +2695,7 @@ describe("RustCrypto", () => {
                 TEST_USER,
                 TEST_DEVICE_ID,
                 {} as ServerSideSecretStorage,
-                {} as CryptoCallbacks,
+                {},
             );
 
             // @ts-ignore mocking outgoingRequestProcessor
@@ -2541,7 +2706,7 @@ describe("RustCrypto", () => {
 
         function mockedOutgoingRequestProcessor(): OutgoingRequestProcessor {
             return {
-                makeOutgoingRequest: jest.fn(),
+                makeOutgoingRequest: vi.fn(),
             } as unknown as Mocked<OutgoingRequestProcessor>;
         }
 
@@ -2549,20 +2714,20 @@ describe("RustCrypto", () => {
             roomId: string | null,
             senderId: string | null,
             eventType: string,
-            msgtype?: string | undefined,
+            msgtype?: string,
         ): MatrixEvent {
             return {
-                isState: jest.fn().mockReturnValue(false),
-                getUnsigned: jest.fn().mockReturnValue({}),
-                isDecryptionFailure: jest.fn(),
-                isEncrypted: jest.fn(),
-                getType: jest.fn().mockReturnValue(eventType),
-                getRoomId: jest.fn().mockReturnValue(roomId),
-                getSender: jest.fn().mockReturnValue(senderId),
-                getId: jest.fn(),
-                getStateKey: jest.fn(),
-                getContent: jest.fn().mockReturnValue({ msgtype: msgtype }),
-                getTs: jest.fn(),
+                isState: vi.fn().mockReturnValue(false),
+                getUnsigned: vi.fn().mockReturnValue({}),
+                isDecryptionFailure: vi.fn(),
+                isEncrypted: vi.fn(),
+                getType: vi.fn().mockReturnValue(eventType),
+                getRoomId: vi.fn().mockReturnValue(roomId),
+                getSender: vi.fn().mockReturnValue(senderId),
+                getId: vi.fn(),
+                getStateKey: vi.fn(),
+                getContent: vi.fn().mockReturnValue({ msgtype: msgtype }),
+                getTs: vi.fn(),
             } as unknown as MatrixEvent;
         }
     });
@@ -2574,6 +2739,7 @@ function makeMatrixHttpApi(): MatrixHttpApi<IHttpOpts & { onlyData: true }> {
         baseUrl: "http://server/",
         prefix: "",
         onlyData: true,
+        fetchFn: fetchMock.fetchHandler,
     });
 }
 
@@ -2586,7 +2752,7 @@ async function makeTestRustCrypto(
     userId: string = TEST_USER,
     deviceId: string = TEST_DEVICE_ID,
     secretStorage: ServerSideSecretStorage = {} as ServerSideSecretStorage,
-    cryptoCallbacks: CryptoCallbacks = {} as CryptoCallbacks,
+    cryptoCallbacks: CryptoCallbacks = {},
 ): Promise<RustCrypto> {
     return await initRustCrypto({
         logger: new DebugLogger(debug("matrix-js-sdk:test:rust-crypto.spec")),
@@ -2635,9 +2801,4 @@ class DummyAccountDataClient
         );
         return {};
     }
-}
-
-/** Pad a string to 43 characters long */
-function pad43(x: string): string {
-    return x + ".".repeat(43 - x.length);
 }

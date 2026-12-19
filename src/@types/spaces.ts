@@ -17,10 +17,10 @@ limitations under the License.
 import { type IPublicRoomsChunkRoom } from "../client.ts";
 import { type RoomType } from "./event.ts";
 import { type IStrippedState } from "../sync-accumulator.ts";
+import { type RoomSummary } from "../room-summary-api.ts";
 
 // Types relating to Rooms of type `m.space` and related APIs
 
-/* eslint-disable camelcase */
 export interface IHierarchyRelation extends IStrippedState {
     origin_server_ts: number;
     content: {
@@ -30,8 +30,8 @@ export interface IHierarchyRelation extends IStrippedState {
     };
 }
 
-export interface IHierarchyRoom extends IPublicRoomsChunkRoom {
+export interface IHierarchyRoom
+    extends IPublicRoomsChunkRoom, Pick<RoomSummary, "allowed_room_ids" | "encryption" | "room_version"> {
     room_type?: RoomType | string;
     children_state: IHierarchyRelation[];
 }
-/* eslint-enable camelcase */

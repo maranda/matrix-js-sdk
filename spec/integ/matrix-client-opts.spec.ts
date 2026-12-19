@@ -1,11 +1,10 @@
-import HttpBackend from "matrix-mock-request";
+import HttpBackend from "../test-utils/HttpBackend";
 
 import * as utils from "../test-utils/test-utils";
 import { ClientEvent, MatrixClient } from "../../src/matrix";
 import { MatrixScheduler } from "../../src/scheduler";
 import { MemoryStore } from "../../src/store/memory";
 import { MatrixError } from "../../src/http-api";
-import { type IStore } from "../../src/store";
 import { KnownMembership } from "../../src/@types/membership";
 
 describe("MatrixClient opts", function () {
@@ -80,7 +79,7 @@ describe("MatrixClient opts", function () {
         let client: MatrixClient;
         beforeEach(function () {
             client = new MatrixClient({
-                fetchFn: httpBackend.fetchFn as typeof globalThis.fetch,
+                fetchFn: httpBackend.fetchFn,
                 store: undefined,
                 baseUrl: baseUrl,
                 userId: userId,
@@ -135,8 +134,8 @@ describe("MatrixClient opts", function () {
         let client: MatrixClient;
         beforeEach(function () {
             client = new MatrixClient({
-                fetchFn: httpBackend.fetchFn as typeof globalThis.fetch,
-                store: new MemoryStore() as IStore,
+                fetchFn: httpBackend.fetchFn,
+                store: new MemoryStore(),
                 baseUrl: baseUrl,
                 userId: userId,
                 accessToken: accessToken,
@@ -159,7 +158,7 @@ describe("MatrixClient opts", function () {
 
             await expect(
                 Promise.all([client.sendTextMessage("!foo:bar", "a body", "txn1"), httpBackend.flush("/txn1", 1)]),
-            ).rejects.toThrow("MatrixError: [500] Unknown message");
+            ).rejects.toThrow("MatrixError: [500] Ruh roh");
         });
 
         it("shouldn't queue events", async () => {
@@ -214,8 +213,8 @@ describe("MatrixClient opts", function () {
         beforeEach(function () {
             httpBackend = new HttpBackend();
             client = new MatrixClient({
-                fetchFn: httpBackend.fetchFn as typeof globalThis.fetch,
-                store: new MemoryStore() as IStore,
+                fetchFn: httpBackend.fetchFn,
+                store: new MemoryStore(),
                 baseUrl: baseUrl,
                 userId: userId,
                 accessToken: accessToken,

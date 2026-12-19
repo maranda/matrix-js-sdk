@@ -14,8 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-import { type Optional } from "matrix-events-sdk";
-
 import { type Direction, EventTimeline } from "./models/event-timeline.ts";
 import { logger } from "./logger.ts";
 import { type MatrixClient } from "./client.ts";
@@ -61,6 +59,7 @@ export class TimelineWindow {
     private start?: TimelineIndex;
     private end?: TimelineIndex;
     private eventCount = 0;
+    private room?: Room;
 
     /**
      * Construct a TimelineWindow.
@@ -76,8 +75,9 @@ export class TimelineWindow {
      * on {@link RoomEvent.Timeline} events.
      *
      * <p>Note that constructing an instance of this class for a room adds a
-     * listener for RoomEvent.Timeline events which is never removed. In theory
-     * this should not cause a leak since the EventEmitter uses weak mappings.
+     * listener for RoomEvent.Timeline events to that room. The EventEmitter holds
+     * it strongly, so call {@link TimelineWindow#destroy} when you are done with the
+     * window, or the room keeps the window alive.
      *
      * @param client -   MatrixClient to be used for context/pagination
      *   requests.
@@ -92,7 +92,17 @@ export class TimelineWindow {
         opts: IOpts = {},
     ) {
         this.windowLimit = opts.windowLimit || 1000;
-        timelineSet.room?.on(RoomEvent.Timeline, this.onTimelineEvent.bind(this));
+        this.room = timelineSet.room ?? undefined;
+        this.room?.on(RoomEvent.Timeline, this.onTimelineEvent);
+    }
+
+    /**
+     * Stop listening to the room. Call this when the window is no longer needed, otherwise the room
+     * keeps a reference to the window. The window must not be used afterwards. Calling it again does nothing.
+     */
+    public destroy(): void {
+        this.room?.off(RoomEvent.Timeline, this.onTimelineEvent);
+        this.room = undefined;
     }
 
     /**
@@ -105,7 +115,7 @@ export class TimelineWindow {
     public load(initialEventId?: string, initialWindowSize = 20): Promise<void> {
         // given an EventTimeline, find the event we were looking for, and initialise our
         // fields so that the event in question is in the middle of the window.
-        const initFields = (timeline: Optional<EventTimeline>): void => {
+        const initFields = (timeline: EventTimeline | null): void => {
             if (!timeline) {
                 throw new Error("No timeline given to initFields");
             }
@@ -199,11 +209,11 @@ export class TimelineWindow {
         return false;
     }
 
-    private onTimelineEvent(_event?: MatrixEvent, _room?: Room, _atStart?: boolean, removed?: boolean): void {
+    private onTimelineEvent = (_event?: MatrixEvent, _room?: Room, _atStart?: boolean, removed?: boolean): void => {
         if (removed) {
             this.onEventRemoved();
         }
-    }
+    };
 
     /**
      * If an event was removed, meaning this window is longer than the timeline,
@@ -396,7 +406,6 @@ export class TimelineWindow {
         // iterate through each timeline between this.start and this.end
         // (inclusive).
         let timeline: EventTimeline | null = this.start.timeline;
-        // eslint-disable-next-line no-constant-condition
         while (timeline) {
             const events = timeline.getEvents();
 

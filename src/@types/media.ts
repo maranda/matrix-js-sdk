@@ -33,7 +33,7 @@ export interface EncryptedFile {
      */
     key: {
         alg: string;
-        key_ops: string[]; // eslint-disable-line camelcase
+        key_ops: string[];
         kty: string;
         k: string;
         ext: boolean;
@@ -106,11 +106,18 @@ export interface FileInfo extends BaseInfo {
 /**
  * Information on media attachments of msgtype `m.image`
  *
- * Used within `m.room.message` events that reference images.
+ * Used within `m.room.message` events that reference images, and within `m.sticker` events.
  *
- * @see https://spec.matrix.org/v1.11/client-server-api/#mimage
+ * @see https://spec.matrix.org/v1.18/client-server-api/#mimage
  */
-export interface ImageInfo extends FileInfo, ThumbnailInfo {}
+export interface ImageInfo extends FileInfo, ThumbnailInfo {
+    /**
+     * Whether the image is animated. If absent, clients should not assume either way.
+     *
+     * @see https://spec.matrix.org/v1.18/client-server-api/#mimage
+     */
+    is_animated?: boolean;
+}
 
 /**
  * Information on media attachments of msgtype `m.audio`

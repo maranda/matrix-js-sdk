@@ -14,51 +14,86 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-import { mocked } from "jest-mock";
-
 import {
     anySignal,
     ConnectionError,
     HTTPError,
     MatrixError,
+    MatrixSafetyError,
+    MatrixSafetyErrorCode,
     parseErrorResponse,
     retryNetworkOperation,
     timeoutSignal,
 } from "../../../src";
 import { sleep } from "../../../src/utils";
 
-jest.mock("../../../src/utils");
+vi.mock("../../../src/utils");
 // setupTests mocks `timeoutSignal` due to hanging timers
-jest.unmock("../../../src/http-api/utils");
+vi.unmock("../../../src/http-api/utils");
 
 describe("timeoutSignal", () => {
-    jest.useFakeTimers();
+    vi.useFakeTimers();
+
+    it("should not keep the Node.js event loop alive", () => {
+        vi.useRealTimers();
+        const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
+        let timer: ReturnType<typeof setTimeout> | undefined;
+
+        try {
+            timeoutSignal(3000);
+            timer = setTimeoutSpy.mock.results[0].value;
+            expect(timer!.hasRef()).toBe(false);
+        } finally {
+            clearTimeout(timer);
+            setTimeoutSpy.mockRestore();
+            vi.useFakeTimers();
+        }
+    });
+
+    it("should support browser timers that return a numeric handle", () => {
+        const setTimeoutSpy = vi
+            .spyOn(globalThis, "setTimeout")
+            .mockReturnValue(1 as unknown as ReturnType<typeof setTimeout>);
+
+        try {
+            const signal = timeoutSignal(3000);
+            expect(signal.aborted).toBe(false);
+            expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), 3000);
+
+            const onTimeout = setTimeoutSpy.mock.calls[0][0];
+            onTimeout();
+            expect(signal.aborted).toBe(true);
+            expect(signal.reason.name).toBe("AbortError");
+        } finally {
+            setTimeoutSpy.mockRestore();
+        }
+    });
 
     it("should fire abort signal after specified timeout", () => {
         const signal = timeoutSignal(3000);
-        const onabort = jest.fn();
+        const onabort = vi.fn();
         signal.onabort = onabort;
         expect(signal.aborted).toBeFalsy();
         expect(onabort).not.toHaveBeenCalled();
 
-        jest.advanceTimersByTime(3000);
+        vi.advanceTimersByTime(3000);
         expect(signal.aborted).toBeTruthy();
         expect(onabort).toHaveBeenCalled();
     });
 });
 
 describe("anySignal", () => {
-    jest.useFakeTimers();
+    vi.useFakeTimers();
 
     it("should fire when any signal fires", () => {
         const { signal } = anySignal([timeoutSignal(3000), timeoutSignal(2000)]);
 
-        const onabort = jest.fn();
+        const onabort = vi.fn();
         signal.onabort = onabort;
         expect(signal.aborted).toBeFalsy();
         expect(onabort).not.toHaveBeenCalled();
 
-        jest.advanceTimersByTime(2000);
+        vi.advanceTimersByTime(2000);
         expect(signal.aborted).toBeTruthy();
         expect(onabort).toHaveBeenCalled();
     });
@@ -66,13 +101,13 @@ describe("anySignal", () => {
     it("should cleanup when instructed", () => {
         const { signal, cleanup } = anySignal([timeoutSignal(3000), timeoutSignal(2000)]);
 
-        const onabort = jest.fn();
+        const onabort = vi.fn();
         signal.onabort = onabort;
         expect(signal.aborted).toBeFalsy();
         expect(onabort).not.toHaveBeenCalled();
 
         cleanup();
-        jest.advanceTimersByTime(2000);
+        vi.advanceTimersByTime(2000);
         expect(signal.aborted).toBeFalsy();
         expect(onabort).not.toHaveBeenCalled();
     });
@@ -86,9 +121,14 @@ describe("anySignal", () => {
 });
 
 describe("parseErrorResponse", () => {
+    const url = "https://example.org";
+
     let headers: Headers;
     const xhrHeaderMethods = {
-        getResponseHeader: (name: string) => headers.get(name),
+        responseURL: url,
+        getResponseHeader: (name: string) => {
+            headers.get(name);
+        },
         getAllResponseHeaders: () => {
             let allHeaders = "";
             headers.forEach((value, key) => {
@@ -118,6 +158,9 @@ describe("parseErrorResponse", () => {
                     errcode: "TEST",
                 },
                 500,
+                url,
+                undefined,
+                expect.any(Headers),
             ),
         );
     });
@@ -127,6 +170,7 @@ describe("parseErrorResponse", () => {
         expect(
             parseErrorResponse(
                 {
+                    url,
                     headers,
                     status: 500,
                 } as Response,
@@ -138,6 +182,9 @@ describe("parseErrorResponse", () => {
                     errcode: "TEST",
                 },
                 500,
+                url,
+                undefined,
+                expect.any(Headers),
             ),
         );
     });
@@ -147,8 +194,8 @@ describe("parseErrorResponse", () => {
         expect(
             parseErrorResponse(
                 {
-                    responseURL: "https://example.com",
                     ...xhrHeaderMethods,
+                    responseURL: "https://example.com",
                     status: 500,
                 } as XMLHttpRequest,
                 '{"errcode": "TEST"}',
@@ -160,6 +207,8 @@ describe("parseErrorResponse", () => {
                 },
                 500,
                 "https://example.com",
+                undefined,
+                expect.any(Headers),
             ),
         );
     });
@@ -182,8 +231,39 @@ describe("parseErrorResponse", () => {
                 },
                 500,
                 "https://example.com",
+                undefined,
+                expect.any(Headers),
             ),
         );
+    });
+    it.each([
+        {
+            errcode: MatrixSafetyErrorCode.name,
+            error: "Spammy",
+        },
+        {
+            errcode: MatrixSafetyErrorCode.name,
+            error: "Spammy",
+            expiry: 5000,
+        },
+        {
+            errcode: MatrixSafetyErrorCode.name,
+            error: "Spammy",
+            harms: ["m.spam", "org.example.additional-harm"],
+            expiry: 5000,
+        },
+    ])("should resolve MatrixSafetyErrors from fetch", (errContent) => {
+        headers.set("Content-Type", "application/json");
+        const value = parseErrorResponse(
+            {
+                headers,
+                status: 400,
+            } as Response,
+            JSON.stringify(errContent),
+        ) as MatrixSafetyError;
+        expect(value).toBeInstanceOf(MatrixSafetyError);
+        expect(value.harms.size).toEqual(errContent.harms?.length ?? 0);
+        expect(value.expiry?.getTime()).toEqual(errContent.expiry);
     });
 
     describe("with HTTP headers", () => {
@@ -196,7 +276,7 @@ describe("parseErrorResponse", () => {
         }
 
         function compareHeaders(expectedHeaders: Headers, otherHeaders: Headers | undefined) {
-            expect(new Map(otherHeaders)).toEqual(new Map(expectedHeaders));
+            expect(new Map(otherHeaders as any)).toEqual(new Map(expectedHeaders as any));
         }
 
         it("should resolve HTTP Errors from XHR with headers", () => {
@@ -265,7 +345,7 @@ describe("parseErrorResponse", () => {
                 } as Response,
                 '{"errcode": "TEST"}',
             ),
-        ).toStrictEqual(new HTTPError("Server returned 500 error", 500));
+        ).toStrictEqual(new HTTPError("Server returned 500 error", 500, expect.any(Headers)));
     });
 
     it("should handle empty type gracefully", () => {
@@ -278,7 +358,7 @@ describe("parseErrorResponse", () => {
                 } as Response,
                 '{"errcode": "TEST"}',
             ),
-        ).toStrictEqual(new Error("Error parsing Content-Type '': TypeError: argument string is required"));
+        ).toStrictEqual(new HTTPError("Server returned 500 error", 500, expect.any(Headers)));
     });
 
     it("should handle invalid type gracefully", () => {
@@ -291,7 +371,7 @@ describe("parseErrorResponse", () => {
                 } as Response,
                 '{"errcode": "TEST"}',
             ),
-        ).toStrictEqual(new Error("Error parsing Content-Type 'unknown': TypeError: invalid media type"));
+        ).toStrictEqual(new HTTPError("Server returned 500 error", 500, expect.any(Headers)));
     });
 
     it("should handle plaintext errors", () => {
@@ -304,27 +384,27 @@ describe("parseErrorResponse", () => {
                 } as Response,
                 "I'm a teapot",
             ),
-        ).toStrictEqual(new HTTPError("Server returned 418 error: I'm a teapot", 418));
+        ).toStrictEqual(new HTTPError("Server returned 418 error: I'm a teapot", 418, expect.any(Headers)));
     });
 });
 
 describe("retryNetworkOperation", () => {
     it("should retry given number of times with exponential sleeps", async () => {
         const err = new ConnectionError("test");
-        const fn = jest.fn().mockRejectedValue(err);
-        mocked(sleep).mockResolvedValue(undefined);
+        const fn = vi.fn().mockRejectedValue(err);
+        vi.mocked(sleep).mockResolvedValue(undefined);
         await expect(retryNetworkOperation(4, fn)).rejects.toThrow(err);
         expect(fn).toHaveBeenCalledTimes(4);
-        expect(mocked(sleep)).toHaveBeenCalledTimes(3);
-        expect(mocked(sleep).mock.calls[0][0]).toBe(2000);
-        expect(mocked(sleep).mock.calls[1][0]).toBe(4000);
-        expect(mocked(sleep).mock.calls[2][0]).toBe(8000);
+        expect(vi.mocked(sleep)).toHaveBeenCalledTimes(3);
+        expect(vi.mocked(sleep).mock.calls[0][0]).toBe(2000);
+        expect(vi.mocked(sleep).mock.calls[1][0]).toBe(4000);
+        expect(vi.mocked(sleep).mock.calls[2][0]).toBe(8000);
     });
 
     it("should bail out on errors other than ConnectionError", async () => {
         const err = new TypeError("invalid JSON");
-        const fn = jest.fn().mockRejectedValue(err);
-        mocked(sleep).mockResolvedValue(undefined);
+        const fn = vi.fn().mockRejectedValue(err);
+        vi.mocked(sleep).mockResolvedValue(undefined);
         await expect(retryNetworkOperation(3, fn)).rejects.toThrow(err);
         expect(fn).toHaveBeenCalledTimes(1);
     });
@@ -334,10 +414,10 @@ describe("retryNetworkOperation", () => {
         const err2 = new ConnectionError("test2");
         const err3 = new ConnectionError("test3");
         const errors = [err1, err2, err3];
-        const fn = jest.fn().mockImplementation(() => {
+        const fn = vi.fn().mockImplementation(() => {
             throw errors.shift();
         });
-        mocked(sleep).mockResolvedValue(undefined);
+        vi.mocked(sleep).mockResolvedValue(undefined);
         await expect(retryNetworkOperation(3, fn)).rejects.toThrow(err3);
     });
 });

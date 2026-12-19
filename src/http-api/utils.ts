@@ -14,25 +14,36 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-import { parse as parseContentType, type ParsedMediaType } from "content-type";
+import { parse as parseContentType, type ContentType } from "content-type";
 
 import { logger } from "../logger.ts";
 import { sleep } from "../utils.ts";
-import { ConnectionError, HTTPError, MatrixError, safeGetRetryAfterMs } from "./errors.ts";
+import {
+    ConnectionError,
+    HTTPError,
+    MatrixError,
+    MatrixSafetyError,
+    MatrixSafetyErrorCode,
+    safeGetRetryAfterMs,
+} from "./errors.ts";
 
 // Ponyfill for https://developer.mozilla.org/en-US/docs/Web/API/AbortSignal/timeout
 export function timeoutSignal(ms: number): AbortSignal {
     const controller = new AbortController();
-    setTimeout(() => {
+    const timer = setTimeout(() => {
         controller.abort();
     }, ms);
+
+    // Node.js timers must not keep an otherwise idle process alive. Browser timers return a number.
+    // Browser consumers may only declare numeric handles, so describe the Node.js handle structurally.
+    if (typeof timer !== "number") (timer as { unref(): void }).unref();
 
     return controller.signal;
 }
 
 export function anySignal(signals: AbortSignal[]): {
     signal: AbortSignal;
-    cleanup(): void;
+    cleanup(this: void): void;
 } {
     const controller = new AbortController();
 
@@ -85,15 +96,25 @@ export function parseErrorResponse(response: XMLHttpRequest | Response, body?: s
           )
         : response.headers;
 
-    let contentType: ParsedMediaType | null;
+    let contentType: ContentType | null;
     try {
         contentType = getResponseContentType(httpHeaders);
     } catch (e) {
         return <Error>e;
     }
     if (contentType?.type === "application/json" && body) {
+        const errorBody = JSON.parse(body);
+        if (errorBody.errcode && MatrixSafetyErrorCode.matches(errorBody.errcode)) {
+            return new MatrixSafetyError(
+                errorBody,
+                response.status,
+                isXhr(response) ? response.responseURL : response.url,
+                undefined,
+                httpHeaders,
+            );
+        }
         return new MatrixError(
-            JSON.parse(body),
+            errorBody,
             response.status,
             isXhr(response) ? response.responseURL : response.url,
             undefined,
@@ -119,15 +140,10 @@ function isXhr(response: XMLHttpRequest | Response): response is XMLHttpRequest 
  * @param response - response object
  * @returns parsed content-type header, or null if not found
  */
-function getResponseContentType(headers: Headers): ParsedMediaType | null {
+function getResponseContentType(headers: Headers): ContentType | null {
     const contentType = headers.get("Content-Type");
     if (contentType === null) return null;
-
-    try {
-        return parseContentType(contentType);
-    } catch (e) {
-        throw new Error(`Error parsing Content-Type '${contentType}': ${e}`);
-    }
+    return parseContentType(contentType);
 }
 
 /**

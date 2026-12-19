@@ -20,7 +20,6 @@ limitations under the License.
 
 import unhomoglyph from "unhomoglyph";
 import promiseRetry from "p-retry";
-import { type Optional } from "matrix-events-sdk";
 
 import { type IEvent, type MatrixEvent } from "./models/event.ts";
 import { M_TIMESTAMP } from "./@types/location.ts";
@@ -38,6 +37,7 @@ const interns = new Map<string, string>();
 export function internaliseString(str: string): string {
     // Unwrap strings before entering the map, if we somehow got a wrapped
     // string as our input. This should only happen from tests.
+    // oxlint-disable-next-line unicorn/no-instanceof-builtins
     if ((str as unknown) instanceof String) {
         str = str.toString();
     }
@@ -115,7 +115,7 @@ export function decodeParams(query: string): Record<string, string | string[]> {
  * variables with. E.g. `{ "$bar": "baz" }`.
  * @returns The result of replacing all template variables e.g. '/foo/baz'.
  */
-export function encodeUri(pathTemplate: string, variables: Record<string, Optional<string>>): string {
+export function encodeUri(pathTemplate: string, variables: Record<string, string | null | undefined>): string {
     for (const key in variables) {
         if (!variables.hasOwnProperty(key)) {
             continue;
@@ -227,12 +227,21 @@ export function deepCompare(x: any, y: any): boolean {
     }
 
     // everything else is either an unequal primitive, or an object
-    if (!(x instanceof Object)) {
+    // XXX: this check has been temporarily tweaked due to issues in the jest test environment,
+    // this will be reverted as part of the migration to vitest
+    if (
+        x.constructor.name !== "Object" &&
+        x.constructor.name !== "RegExp" &&
+        x.constructor.name !== "Date" &&
+        x.constructor.name !== "Array"
+    ) {
         return false;
     }
 
     // check they are the same type of object
-    if (x.constructor !== y.constructor || x.prototype !== y.prototype) {
+    // XXX: this check has been temporarily tweaked due to issues in the jest test environment,
+    // this will be reverted as part of the migration to vitest
+    if (x.prototype !== y.prototype) {
         return false;
     }
 
@@ -320,6 +329,16 @@ export function removeHiddenChars(str: string): string {
 }
 
 /**
+ * Extracts the server name from a Matrix user ID.
+ *
+ * @param userId - The Matrix user ID.
+ * @returns The server name part of the user ID.
+ */
+export function getServerNameFromUserId(userId: string): string {
+    return userId.substring(userId.indexOf(":") + 1);
+}
+
+/**
  * Removes the direction override characters from a string
  * @returns string with chars removed
  */
@@ -359,13 +378,24 @@ export function escapeRegExp(string: string): string {
 }
 
 /**
+ * Longest glob pattern we will compile. Patterns come from untrusted data (push rules, remote policy
+ * list events) and compile to backtracking wildcards, so an unbounded one is a DoS vector.
+ * 255 bytes is the spec's maximum length for
+ * {@link https://spec.matrix.org/v1.18/appendices/#user-identifiers | user IDs} and
+ * {@link https://spec.matrix.org/v1.18/appendices/#room-aliases | room aliases}.
+ */
+export const MAX_GLOB_PATTERN_LENGTH = 255;
+
+/**
  * Converts Matrix glob-style string to a regular expression
- * https://spec.matrix.org/v1.7/appendices/#glob-style-matching
- * @param glob - Matrix glob-style string
- * @returns regular expression
+ * https://spec.matrix.org/v1.18/appendices/#glob-style-matching
+ * @param glob - Matrix glob-style string, at most {@link MAX_GLOB_PATTERN_LENGTH} characters
+ * @returns regular expression, or one which never matches if the pattern was too long
  */
 export function globToRegexp(glob: string): string {
-    return escapeRegExp(glob).replace(/\\\*/g, ".*").replace(/\?/g, ".");
+    if (glob.length > MAX_GLOB_PATTERN_LENGTH) return "[^\\s\\S]"; // valid in RegExp and RE2, but never matches
+    // `**` is equivalent to `*`; collapsing runs stops an all-wildcard pattern expanding into one `.*` per character
+    return escapeRegExp(glob.replace(/\*+/g, "*")).replace(/\\\*/g, ".*").replace(/\\\?/g, ".");
 }
 
 export function ensureNoTrailingSlash(url: string): string;
@@ -674,7 +704,7 @@ export function recursivelyAssign<T1 extends T2, T2 extends Record<string, any>>
             continue;
         }
     }
-    return target as T1 & T2;
+    return target;
 }
 
 function getContentTimestampWithFallback(event: MatrixEvent): number {
@@ -732,7 +762,7 @@ export function recursiveMapToObject(map: Map<any, any>): Record<any, any> {
     return Object.fromEntries(targetMap.entries());
 }
 
-export function unsafeProp<K extends keyof any | undefined>(prop: K): boolean {
+export function unsafeProp(prop: keyof any | undefined): boolean {
     return prop === "__proto__" || prop === "prototype" || prop === "constructor";
 }
 

@@ -94,6 +94,9 @@ export interface MSC4186Hero {
     avatar_url?: string;
 }
 
+/**
+ * This badly named interface actually represents MSC4186 room data.
+ */
 export interface MSC3575RoomData {
     name: string;
     required_state: IStateEvent[];
@@ -106,6 +109,15 @@ export interface MSC3575RoomData {
     invite_state?: IStateEvent[];
     initial?: boolean;
     limited?: boolean;
+    /**
+     * Set when the `timeline_limit` for the room has increased, so the timeline may contain older
+     * events which have not been sent before. See "Changing room configs" in MSC4186.
+     */
+    expanded_timeline?: boolean;
+    /**
+     * Unstable prefixed variant of `expanded_timeline`, as currently sent by Synapse.
+     */
+    unstable_expanded_timeline?: boolean;
     is_dm?: boolean;
     prev_batch?: string;
     num_live?: number;
@@ -249,6 +261,15 @@ export interface Extension<Req extends object, Res extends object> {
      * @returns The state when it should be called.
      */
     when(): ExtensionState;
+    /**
+     * An optional function which is called once per sync response, after `onResponse` has been called on all of
+     * the extensions (of the same `when()` stage) which were present in the response. It is called even if this
+     * extension was not itself present in the response.
+     *
+     * This allows extensions which need to combine their data with that of other extensions (such as `e2ee` and
+     * `to_device`) to act once the whole response has been seen.
+     */
+    onResponseComplete?(): Promise<void>;
 }
 
 /**
@@ -479,6 +500,7 @@ export class SlidingSync extends TypedEventEmitter<SlidingSyncEvent, SlidingSync
 
     private async getExtensionRequest(isInitial: boolean): Promise<Record<string, object | undefined>> {
         const ext: Record<string, object | undefined> = {};
+        // oxlint-disable-next-line guard-for-in
         for (const extName in this.extensions) {
             ext[extName] = await this.extensions[extName].onRequest(isInitial);
         }
@@ -486,23 +508,31 @@ export class SlidingSync extends TypedEventEmitter<SlidingSyncEvent, SlidingSync
     }
 
     private async onPreExtensionsResponse(ext: Record<string, object>): Promise<void> {
-        await Promise.all(
-            Object.keys(ext).map(async (extName) => {
-                if (this.extensions[extName].when() == ExtensionState.PreProcess) {
-                    await this.extensions[extName].onResponse(ext[extName]);
-                }
-            }),
-        );
+        await this.onExtensionsResponse(ext, ExtensionState.PreProcess);
     }
 
     private async onPostExtensionsResponse(ext: Record<string, object>): Promise<void> {
-        await Promise.all(
-            Object.keys(ext).map(async (extName) => {
-                if (this.extensions[extName].when() == ExtensionState.PostProcess) {
-                    await this.extensions[extName].onResponse(ext[extName]);
-                }
-            }),
-        );
+        await this.onExtensionsResponse(ext, ExtensionState.PostProcess);
+    }
+
+    /**
+     * Call `onResponse` on each registered extension of the given stage which is present in the response, and then
+     * `onResponseComplete` on every registered extension of that stage.
+     *
+     * Extensions are processed sequentially, in registration order, so that extensions whose data must be combined
+     * (such as `e2ee` and `to_device`) see a deterministic order.
+     */
+    private async onExtensionsResponse(ext: Record<string, object>, state: ExtensionState): Promise<void> {
+        const extensions = Object.values(this.extensions).filter((extension) => extension.when() === state);
+        for (const extension of extensions) {
+            const data = ext[extension.name()];
+            if (data !== undefined) {
+                await extension.onResponse(data);
+            }
+        }
+        for (const extension of extensions) {
+            await extension.onResponseComplete?.();
+        }
     }
 
     /**
@@ -655,8 +685,9 @@ export class SlidingSync extends TypedEventEmitter<SlidingSyncEvent, SlidingSync
             }
             await this.onPreExtensionsResponse(resp.extensions);
 
+            // oxlint-disable-next-line guard-for-in
             for (const roomId in resp.rooms) {
-                await this.invokeRoomDataListeners(roomId, resp!.rooms[roomId]);
+                await this.invokeRoomDataListeners(roomId, resp.rooms[roomId]);
             }
 
             this.invokeLifecycleListeners(SlidingSyncState.Complete, resp);

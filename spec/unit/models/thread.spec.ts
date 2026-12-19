@@ -14,8 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-import { mocked } from "jest-mock";
-
 import { MatrixClient, PendingEventOrdering } from "../../../src/client";
 import { Room, RoomEvent } from "../../../src/models/room";
 import { FeatureSupport, Thread, THREAD_RELATION_TYPE, ThreadEvent } from "../../../src/models/thread";
@@ -28,6 +26,8 @@ import { getMockClientWithEventEmitter, mockClientMethodsUser } from "../../test
 import { ReEmitter } from "../../../src/ReEmitter";
 import { Feature, ServerSupport } from "../../../src/feature";
 import { eventMapperFor } from "../../../src/event-mapper";
+import { sleep } from "../../../src/utils.ts";
+import { TimelineWindow } from "../../../src/timeline-window";
 
 describe("Thread", () => {
     describe("constructor", () => {
@@ -43,12 +43,12 @@ describe("Thread", () => {
         const myUserId = "@bob:example.org";
         const testClient = new TestClient(myUserId, "DEVICE", "ACCESS_TOKEN", undefined, { timelineSupport: false });
         const client = testClient.client;
-        client.supportsThreads = jest.fn().mockReturnValue(true);
+        client.supportsThreads = vi.fn().mockReturnValue(true);
         const room = new Room("123", client, myUserId, {
             pendingEventOrdering: PendingEventOrdering.Detached,
         });
 
-        jest.spyOn(client, "getRoom").mockReturnValue(room);
+        vi.spyOn(client, "getRoom").mockReturnValue(room);
 
         const { thread } = mkThread({
             room,
@@ -86,10 +86,10 @@ describe("Thread", () => {
         beforeEach(() => {
             client = getMockClientWithEventEmitter({
                 ...mockClientMethodsUser(),
-                isInitialSyncComplete: jest.fn().mockReturnValue(false),
-                getRoom: jest.fn().mockImplementation(() => room),
-                decryptEventIfNeeded: jest.fn().mockResolvedValue(void 0),
-                supportsThreads: jest.fn().mockReturnValue(true),
+                isInitialSyncComplete: vi.fn().mockReturnValue(false),
+                getRoom: vi.fn().mockImplementation(() => room),
+                decryptEventIfNeeded: vi.fn().mockResolvedValue(void 0),
+                supportsThreads: vi.fn().mockReturnValue(true),
             });
             client.reEmitter = mock(ReEmitter, "ReEmitter");
             client.canSupport = new Map();
@@ -128,11 +128,11 @@ describe("Thread", () => {
             });
             room.addReceipt(receipt);
 
-            jest.spyOn(client, "getRoom").mockReturnValue(room);
+            vi.spyOn(client, "getRoom").mockReturnValue(room);
         });
 
         afterAll(() => {
-            jest.resetAllMocks();
+            vi.resetAllMocks();
         });
 
         it("considers own events with no RR as read", () => {
@@ -216,10 +216,10 @@ describe("Thread", () => {
         beforeEach(() => {
             client = getMockClientWithEventEmitter({
                 ...mockClientMethodsUser(),
-                isInitialSyncComplete: jest.fn().mockReturnValue(false),
-                getRoom: jest.fn().mockImplementation(() => room),
-                decryptEventIfNeeded: jest.fn().mockResolvedValue(void 0),
-                supportsThreads: jest.fn().mockReturnValue(true),
+                isInitialSyncComplete: vi.fn().mockReturnValue(false),
+                getRoom: vi.fn().mockImplementation(() => room),
+                decryptEventIfNeeded: vi.fn().mockResolvedValue(void 0),
+                supportsThreads: vi.fn().mockReturnValue(true),
             });
             client.reEmitter = mock(ReEmitter, "ReEmitter");
             client.canSupport = new Map();
@@ -231,11 +231,11 @@ describe("Thread", () => {
 
             room = new Room("123", client, myUserId);
 
-            jest.spyOn(client, "getRoom").mockReturnValue(room);
+            vi.spyOn(client, "getRoom").mockReturnValue(room);
         });
 
         afterAll(() => {
-            jest.resetAllMocks();
+            vi.resetAllMocks();
         });
 
         it("uses unthreaded receipt to figure out read up to", () => {
@@ -319,12 +319,12 @@ describe("Thread", () => {
                 timelineSupport: false,
             });
             const client = testClient.client;
-            client.supportsThreads = jest.fn().mockReturnValue(true);
+            client.supportsThreads = vi.fn().mockReturnValue(true);
             const room = new Room("123", client, myUserId, {
                 pendingEventOrdering: PendingEventOrdering.Detached,
             });
 
-            jest.spyOn(client, "getRoom").mockReturnValue(room);
+            vi.spyOn(client, "getRoom").mockReturnValue(room);
 
             const { thread } = mkThread({
                 room,
@@ -336,7 +336,7 @@ describe("Thread", () => {
             await emitPromise(thread, ThreadEvent.Update);
             expect(thread.length).toBe(2);
 
-            jest.spyOn(client, "createMessagesRequest").mockImplementation((_, token) =>
+            vi.spyOn(client, "createMessagesRequest").mockImplementation((_, token) =>
                 Promise.resolve({
                     chunk: [],
                     start: `${token}-new`,
@@ -374,12 +374,12 @@ describe("Thread", () => {
                 timelineSupport: false,
             });
             const client = testClient.client;
-            client.supportsThreads = jest.fn().mockReturnValue(true);
+            client.supportsThreads = vi.fn().mockReturnValue(true);
             const room = new Room("123", client, myUserId, {
                 pendingEventOrdering: PendingEventOrdering.Detached,
             });
 
-            jest.spyOn(client, "getRoom").mockReturnValue(room);
+            vi.spyOn(client, "getRoom").mockReturnValue(room);
 
             const { thread } = mkThread({
                 room,
@@ -391,7 +391,7 @@ describe("Thread", () => {
             await emitPromise(thread, ThreadEvent.Update);
             expect(thread.length).toBe(2);
 
-            jest.spyOn(client, "createMessagesRequest").mockImplementation((_, token) =>
+            vi.spyOn(client, "createMessagesRequest").mockImplementation((_, token) =>
                 Promise.resolve({
                     chunk: [],
                     start: `${token}-new`,
@@ -426,12 +426,12 @@ describe("Thread", () => {
                 timelineSupport: false,
             });
             const client = testClient.client;
-            client.supportsThreads = jest.fn().mockReturnValue(true);
+            client.supportsThreads = vi.fn().mockReturnValue(true);
             const room = new Room("123", client, myUserId, {
                 pendingEventOrdering: PendingEventOrdering.Detached,
             });
 
-            jest.spyOn(client, "getRoom").mockReturnValue(room);
+            vi.spyOn(client, "getRoom").mockReturnValue(room);
 
             const { thread } = mkThread({
                 room,
@@ -442,7 +442,7 @@ describe("Thread", () => {
             });
             await emitPromise(thread, ThreadEvent.Update);
             expect(thread.length).toBe(2);
-            const mock = jest.spyOn(thread, "resetLiveTimeline");
+            const mock = vi.spyOn(thread, "resetLiveTimeline");
             mock.mockReturnValue(Promise.resolve());
 
             room.resetLiveTimeline("b1", "f1");
@@ -611,7 +611,7 @@ describe("Thread", () => {
                 room: room.roomId,
                 ts: message1Ts,
             });
-            await thread.addEvent(message1, false, true);
+            thread.addEvent(message1, false, true);
             await awaitTimelineEvent;
 
             // Sanity: the thread now has a properly-added event, so this event
@@ -627,7 +627,7 @@ describe("Thread", () => {
                 room: room.roomId,
                 ts: message2Ts,
             });
-            await thread.addEvent(message2, false, true);
+            thread.addEvent(message2, false, true);
             await awaitTimelineEvent;
 
             return { thread, message1, message2 };
@@ -637,8 +637,8 @@ describe("Thread", () => {
             const client = mock(MatrixClient, "MatrixClient");
             client.reEmitter = mock(ReEmitter, "ReEmitter");
             client.canSupport = canSupport;
-            jest.spyOn(client, "getEventMapper").mockReturnValue(eventMapperFor(client, {}));
-            mocked(client.supportsThreads).mockReturnValue(true);
+            vi.spyOn(client, "getEventMapper").mockReturnValue(eventMapperFor(client, {}));
+            vi.mocked(client.supportsThreads).mockReturnValue(true);
             return client;
         }
     });
@@ -666,8 +666,9 @@ describe("Thread", () => {
                 // When a message and an edit are added to the thread
                 const messageToEdit = createThreadMessage(thread.id, user, room, "Thread reply");
                 const editEvent = mkEdit(messageToEdit, client, user, room, "edit");
-                await thread.addEvent(messageToEdit, false);
-                await thread.addEvent(editEvent, false);
+                thread.addEvent(messageToEdit, false);
+                thread.addEvent(editEvent, false);
+                await sleep(0); // wait for events to update
 
                 // Then both events end up in the timeline
                 const lastEvent = thread.timeline.at(-1)!;
@@ -679,27 +680,32 @@ describe("Thread", () => {
                 expect(secondLastEvent.getContent().body).toEqual("edit");
             });
 
-            it("Adds edits fetched on demand to the thread timeline and applies them", async () => {
-                // Given we don't support recursive relations
+            /**
+             * A thread on a server without recursive relations, a message for it, and an edit to
+             * that message which the server provides on demand. The message is not added yet.
+             */
+            async function threadWithEditFetchedOnDemand() {
                 const client = createClient(new Map([[Feature.RelationsRecursion, ServerSupport.Unsupported]]));
-                // And we have a thread
                 const user = "@alice:matrix.org";
                 const room = "!room:z";
                 const thread = await createThread(client, user, room);
-
-                // When a message is added to the thread, and an edit to it is provided on demand
                 const messageToEdit = createThreadMessage(thread.id, user, room, "Thread reply");
                 // (fetchEditsWhereNeeded only applies to encrypted messages for some reason)
                 messageToEdit.event.type = EventType.RoomMessageEncrypted;
                 const editEvent = mkEdit(messageToEdit, client, user, room, "edit");
-                mocked(client.relations).mockImplementation(async (_roomId, eventId) => {
-                    if (eventId === messageToEdit.getId()) {
-                        return { events: [editEvent] };
-                    } else {
-                        return { events: [] };
-                    }
+                vi.mocked(client.relations).mockImplementation(async (_roomId, eventId) => {
+                    return { events: eventId === messageToEdit.getId() ? [editEvent] : [] };
                 });
-                await thread.addEvent(messageToEdit, false);
+                return { thread, messageToEdit, editEvent };
+            }
+
+            it("Adds edits fetched on demand to the thread timeline and applies them", async () => {
+                // Given we don't support recursive relations, and we have a thread
+                const { thread, messageToEdit, editEvent } = await threadWithEditFetchedOnDemand();
+
+                // When a message is added to the thread, and an edit to it is provided on demand
+                thread.addEvent(messageToEdit, false);
+                await sleep(0); // wait for events to update
 
                 // Then both events end up in the timeline
                 const lastEvent = thread.timeline.at(-1)!;
@@ -710,6 +716,87 @@ describe("Thread", () => {
                 // And the first message has been edited
                 expect(secondLastEvent.getContent().body).toEqual("edit");
             });
+
+            it("Does not report edits fetched on demand as live events", async () => {
+                // Given we don't support recursive relations, and we have a thread
+                const { thread, messageToEdit, editEvent } = await threadWithEditFetchedOnDemand();
+                const liveEvents: MatrixEvent[] = [];
+                thread.timelineSet.on(RoomEvent.Timeline, (event, _room, _toStartOfTimeline, _removed, data) => {
+                    if (data.liveEvent) liveEvents.push(event);
+                });
+
+                // When a message is added to the thread, and an edit to it is fetched on demand
+                thread.addEvent(messageToEdit, false);
+                await sleep(0); // wait for events to update
+
+                // Then the edit is added at the end of the timeline, but only the
+                // message is reported as live: the edit may be old
+                expect(thread.timeline.at(-1)).toBe(editEvent);
+                expect(liveEvents).toEqual([messageToEdit]);
+            });
+        });
+    });
+
+    describe("initial events fetch", () => {
+        it("fetches the initial events of at most 3 threads at a time", async () => {
+            const previousSupport = Thread.hasServerSideSupport;
+            Thread.setServerSideSupport(FeatureSupport.Stable);
+            try {
+                const myUserId = "@alice:example.org";
+                const testClient = new TestClient(myUserId, "DEVICE", "ACCESS_TOKEN", undefined, {
+                    timelineSupport: false,
+                });
+                const client = testClient.client;
+                client.supportsThreads = vi.fn().mockReturnValue(true);
+                const room = new Room("!room:z", client, myUserId, {
+                    pendingEventOrdering: PendingEventOrdering.Detached,
+                });
+                vi.spyOn(client, "getRoom").mockReturnValue(room);
+                const roots = new Map<string, MatrixEvent>();
+                vi.spyOn(client, "fetchRoomEvent").mockImplementation(
+                    async (_roomId, eventId) => roots.get(eventId)!.event,
+                );
+                const pending: (() => void)[] = [];
+                vi.spyOn(client, "paginateEventTimeline").mockImplementation(
+                    () => new Promise((resolve) => pending.push(() => resolve(true))),
+                );
+
+                // Opening a thread list creates every thread in the room at once; each wants its initial events.
+                for (let i = 0; i < 5; i++) {
+                    const root = mkMessage({ room: room.roomId, user: myUserId, msg: `Root ${i}`, event: true });
+                    roots.set(root.getId()!, root);
+                    const reply = mkMessage({
+                        room: room.roomId,
+                        user: myUserId,
+                        msg: "Reply",
+                        relatesTo: { rel_type: THREAD_RELATION_TYPE.name, event_id: root.getId()! },
+                        event: true,
+                    });
+                    root.setUnsigned({
+                        "m.relations": {
+                            [THREAD_RELATION_TYPE.name]: {
+                                count: 1,
+                                current_user_participated: true,
+                                latest_event: reply.event,
+                            },
+                        },
+                    });
+                    room.createThread(root.getId()!, root, [], false);
+                }
+                await sleep(0);
+                expect(client.paginateEventTimeline).toHaveBeenCalledTimes(3);
+                pending.shift()!();
+                await sleep(0);
+                expect(client.paginateEventTimeline).toHaveBeenCalledTimes(4);
+                pending.shift()!();
+                pending.shift()!();
+                await sleep(0);
+                expect(client.paginateEventTimeline).toHaveBeenCalledTimes(5);
+                for (const finish of pending) finish();
+                await sleep(0);
+            } finally {
+                Thread.setServerSideSupport(previousSupport);
+            }
         });
     });
 
@@ -739,8 +826,8 @@ describe("Thread", () => {
                 const message2 = createThreadMessage(thread.id, user, room, "message2");
                 message2.localTimestamp -= 10000;
 
-                await thread.addEvent(message1, false);
-                await thread.addEvent(message2, false);
+                thread.addEvent(message1, false);
+                thread.addEvent(message2, false);
 
                 // Then both events end up in the timeline
                 expect(thread.timeline.length - prevNumEvents).toEqual(2);
@@ -763,8 +850,8 @@ describe("Thread", () => {
                 const message2 = createThreadMessage(thread.id, user, room, "message2");
                 message2.localTimestamp -= 10000;
 
-                await thread.addEvent(message1, false);
-                await thread.addEvent(message2, true);
+                thread.addEvent(message1, false);
+                thread.addEvent(message2, true);
 
                 // Then both events end up in the timeline
                 expect(thread.timeline.length - prevNumEvents).toEqual(2);
@@ -772,6 +859,67 @@ describe("Thread", () => {
                 const firstEvent = thread.timeline.at(0)!;
                 expect(lastEvent).toBe(message1);
                 expect(firstEvent).toBe(message2);
+            });
+
+            it("Keeps a window on the live timeline in step when a reaction arrives before a reply", async () => {
+                // Given a thread on a server without relations recursion support,
+                // so reactions are inserted into the thread timeline by timestamp
+                const client = createClient();
+                const user = "@alice:matrix.org";
+                const bot = "@bot:matrix.org";
+                const room = "!room:z";
+                const thread = await createThread(client, user, room);
+                const message = createThreadMessage(thread.id, user, room, "message");
+                thread.addEvent(message, false);
+                const timelineWindow = await followLiveTimeline(client, thread);
+
+                // When the bot reacts to the message and then replies
+                const reaction = mkReaction(message, client, bot, room, message.getTs() + 1);
+                thread.addEvent(reaction, false);
+                const reply = makeThreadEvent({
+                    event: true,
+                    user: bot,
+                    room,
+                    msg: "reply",
+                    ts: message.getTs() + 2,
+                    rootEventId: thread.id,
+                    replyToEventId: message.getId(),
+                });
+                thread.addEvent(reply, false);
+
+                // Then the window ends with the reply, not with the reaction
+                expect(thread.timeline.slice(-2)).toEqual([reaction, reply]);
+                expect(timelineWindow.getEvents().slice(-2)).toEqual([reaction, reply]);
+            });
+
+            it("Keeps a window on the live timeline in step when replies arrive out of order", async () => {
+                // Given a thread, and a window that follows its live end
+                const client = createClient();
+                const user = "@alice:matrix.org";
+                const room = "!room:z";
+                const thread = await createThread(client, user, room);
+                const timelineWindow = await followLiveTimeline(client, thread);
+
+                // When two replies come in, but the later one has an older timestamp
+                const mkReply = (msg: string, ts: number): MatrixEvent =>
+                    makeThreadEvent({
+                        event: true,
+                        user,
+                        room,
+                        msg,
+                        ts,
+                        rootEventId: thread.id,
+                        replyToEventId: thread.id,
+                    });
+                const message1 = mkReply("message1", 20);
+                const message2 = mkReply("message2", 10);
+                thread.addEvent(message1, false);
+                thread.addEvent(message2, false);
+
+                // Then message2 is inserted before message1, and the window still
+                // shows the whole timeline, including message1
+                expect(thread.timeline.slice(-2)).toEqual([message2, message1]);
+                expect(timelineWindow.getEvents()).toEqual(thread.timeline);
             });
 
             it("Edit events are properly aggregated in threads with server-side support", async () => {
@@ -785,12 +933,12 @@ describe("Thread", () => {
                     timelineSupport: false,
                 });
                 const client = testClient.client;
-                client.supportsThreads = jest.fn().mockReturnValue(true);
+                client.supportsThreads = vi.fn().mockReturnValue(true);
 
                 const room = new Room("!room:z", client, myUserId, {
                     pendingEventOrdering: PendingEventOrdering.Detached,
                 });
-                jest.spyOn(client, "getRoom").mockReturnValue(room);
+                vi.spyOn(client, "getRoom").mockReturnValue(room);
 
                 // Create a root event
                 const rootEvent = mkMessage({
@@ -832,7 +980,7 @@ describe("Thread", () => {
 
                 // CRITICAL: Add edits while thread is NOT initialized
                 // They will be queued in replayEvents and aggregation will be attempted but fail
-                await thread.addEvent(edit1, false);
+                thread.addEvent(edit1, false);
 
                 // Check the aggregation state after adding first edit
                 // With our fix: edits should NOT be aggregated yet (thread not initialized)
@@ -848,8 +996,8 @@ describe("Thread", () => {
                 expect(relationsAfterFirstEdit).toBeUndefined();
 
                 // Add remaining edits
-                await thread.addEvent(edit2, false);
-                await thread.addEvent(edit3, false);
+                thread.addEvent(edit2, false);
+                thread.addEvent(edit3, false);
 
                 // Check that edits went to replayEvents
                 expect(thread.replayEvents).toHaveLength(3);
@@ -862,7 +1010,7 @@ describe("Thread", () => {
                 thread.replayEvents = [];
 
                 // Add original message first
-                await thread.addEvent(originalMessage, false);
+                thread.addEvent(originalMessage, false);
 
                 // At this point, the original message should NOT have the edits aggregated yet
                 // because they were attempted when the target wasn't in timeline
@@ -872,8 +1020,9 @@ describe("Thread", () => {
 
                 // Then replay the edits
                 for (const event of replayEvents) {
-                    await thread.addEvent(event, false);
+                    thread.addEvent(event, false);
                 }
+                await sleep(0); // wait for events to update
 
                 // After replay, check aggregation
                 const replacingEvent = originalMessage.replacingEvent();
@@ -885,7 +1034,7 @@ describe("Thread", () => {
                 expect(originalMessage.getContent().body).toBe("Final edit");
 
                 // Relations for replaces should now exist and include all edits in order
-                const replaceRels = thread.timelineSet.relations!.getChildEventsForEvent(
+                const replaceRels = thread.timelineSet.relations.getChildEventsForEvent(
                     originalMessage.getId()!,
                     RelationType.Replace,
                     EventType.RoomMessage,
@@ -897,13 +1046,93 @@ describe("Thread", () => {
                 expect(replaceIds[2]).toBe(edit3.getId());
             });
 
+            it("aggregates edits while initialization is pending when their target is already known", async () => {
+                const previousSupport = Thread.hasServerSideSupport;
+                Thread.setServerSideSupport(FeatureSupport.Stable);
+
+                const myUserId = "@alice:example.org";
+                const testClient = new TestClient(myUserId, "DEVICE", "ACCESS_TOKEN", undefined, {
+                    timelineSupport: false,
+                });
+                const client = testClient.client;
+                client.supportsThreads = vi.fn().mockReturnValue(true);
+
+                const room = new Room("!room:z", client, myUserId, {
+                    pendingEventOrdering: PendingEventOrdering.Detached,
+                });
+                vi.spyOn(client, "getRoom").mockReturnValue(room);
+
+                const rootEvent = mkMessage({ room: room.roomId, user: myUserId, msg: "Root", event: true });
+                const originalMessage = mkMessage({
+                    room: room.roomId,
+                    user: myUserId,
+                    msg: "Thinking…",
+                    relatesTo: {
+                        "rel_type": THREAD_RELATION_TYPE.name,
+                        "event_id": rootEvent.getId()!,
+                        "m.in_reply_to": { event_id: rootEvent.getId()! },
+                    },
+                    event: true,
+                });
+                rootEvent.setUnsigned({
+                    "m.relations": {
+                        [THREAD_RELATION_TYPE.name]: {
+                            count: 1,
+                            current_user_participated: true,
+                            latest_event: originalMessage.event,
+                        },
+                    },
+                });
+
+                vi.spyOn(client, "fetchRoomEvent").mockResolvedValue(rootEvent.event);
+                const paginationStarted = Promise.withResolvers<void>();
+                const finishPagination = Promise.withResolvers<void>();
+                const freshOriginalMessage = new MatrixEvent({ ...originalMessage.event });
+                vi.spyOn(client, "paginateEventTimeline").mockImplementation(async (timeline) => {
+                    paginationStarted.resolve();
+                    await finishPagination.promise;
+                    timeline.getTimelineSet().addEventToTimeline(freshOriginalMessage, timeline, {
+                        toStartOfTimeline: false,
+                        roomState: room.currentState,
+                        addToState: false,
+                    });
+                    return true;
+                });
+
+                const thread = room.createThread(rootEvent.getId()!, rootEvent, [originalMessage], false);
+
+                try {
+                    await paginationStarted.promise;
+                    const onUpdate = vi.fn();
+                    thread.on(ThreadEvent.Update, onUpdate);
+                    const edit1 = mkEdit(originalMessage, client, myUserId, room.roomId, "First chunk", 1);
+                    const edit2 = mkEdit(originalMessage, client, myUserId, room.roomId, "Complete answer", 2);
+
+                    thread.addEvent(edit1, false);
+                    thread.addEvent(edit2, false);
+
+                    await vi.waitFor(() => expect(originalMessage.replacingEvent()).toBe(edit2));
+                    expect(onUpdate).toHaveBeenCalled();
+
+                    const initialized = emitPromise(thread, RoomEvent.TimelineReset);
+                    finishPagination.resolve();
+                    await initialized;
+
+                    await vi.waitFor(() => expect(freshOriginalMessage.replacingEvent()).toBe(edit2));
+                    expect(freshOriginalMessage.getContent().body).toBe("Complete answer");
+                } finally {
+                    finishPagination.resolve();
+                    Thread.setServerSideSupport(previousSupport);
+                }
+            });
+
             it("Reactions aggregate pre-init and remain idempotent on replay", async () => {
                 const myUserId = "@alice:example.org";
                 const testClient = new TestClient(myUserId, "DEVICE", "ACCESS_TOKEN", undefined, {
                     timelineSupport: false,
                 });
                 const client = testClient.client;
-                client.supportsThreads = jest.fn().mockReturnValue(true);
+                client.supportsThreads = vi.fn().mockReturnValue(true);
 
                 // Force server-side support so threads start uninitialised
                 const prevSupport = Thread.hasServerSideSupport;
@@ -913,7 +1142,7 @@ describe("Thread", () => {
                     const room = new Room("!room:z", client, myUserId, {
                         pendingEventOrdering: PendingEventOrdering.Detached,
                     });
-                    jest.spyOn(client, "getRoom").mockReturnValue(room);
+                    vi.spyOn(client, "getRoom").mockReturnValue(room);
 
                     // Create a root event and thread
                     const rootEvent = mkMessage({ room: room.roomId, user: myUserId, msg: "Root", event: true });
@@ -947,7 +1176,7 @@ describe("Thread", () => {
                     thread.addEvent(reaction2, false);
 
                     // Relations should already include the reactions pre-init
-                    const relsBefore = thread.timelineSet.relations!.getChildEventsForEvent(
+                    const relsBefore = thread.timelineSet.relations.getChildEventsForEvent(
                         originalMessage.getId()!,
                         RelationType.Annotation,
                         EventType.Reaction,
@@ -969,7 +1198,7 @@ describe("Thread", () => {
                     for (const ev of replay) thread.addEvent(ev, false);
 
                     // Ensure no duplicates after replay (idempotent aggregation)
-                    const relsAfter = thread.timelineSet.relations!.getChildEventsForEvent(
+                    const relsAfter = thread.timelineSet.relations.getChildEventsForEvent(
                         originalMessage.getId()!,
                         RelationType.Annotation,
                         EventType.Reaction,
@@ -982,6 +1211,60 @@ describe("Thread", () => {
                     Thread.setServerSideSupport(prevSupport);
                 }
             });
+        });
+    });
+
+    describe("hasCurrentUserParticipated", () => {
+        const myUserId = "@bob:example.org";
+        const otherUserId = "@alice:example.org";
+        const roomId = "!room:example.org";
+
+        let previousThreadHasServerSideSupport: FeatureSupport;
+
+        beforeAll(() => {
+            previousThreadHasServerSideSupport = Thread.hasServerSideSupport;
+            Thread.setServerSideSupport(FeatureSupport.Stable);
+        });
+
+        afterAll(() => {
+            Thread.setServerSideSupport(previousThreadHasServerSideSupport);
+        });
+
+        /**
+         * Create a client whose user is `myUserId`, plus a thread rooted by someone else which
+         * the current user has not participated in (the root carries no bundled relation, so the
+         * server's `current_user_participated` flag is absent).
+         */
+        async function createThreadWithoutMe(): Promise<{ client: MatrixClient; thread: Thread }> {
+            const client = createClient();
+            vi.spyOn(client, "getUserId").mockReturnValue(myUserId);
+            const thread = await createThread(client, otherUserId, roomId);
+            expect(thread.hasCurrentUserParticipated).toBe(false);
+            return { client, thread };
+        }
+
+        it("is set when the current user replies in the thread", async () => {
+            const { thread } = await createThreadWithoutMe();
+
+            thread.addEvent(createThreadMessage(thread.id, myUserId, roomId, "my reply"), false);
+
+            expect(thread.hasCurrentUserParticipated).toBe(true);
+        });
+
+        it("is not set when another user replies in the thread", async () => {
+            const { thread } = await createThreadWithoutMe();
+
+            thread.addEvent(createThreadMessage(thread.id, otherUserId, roomId, "their reply"), false);
+
+            expect(thread.hasCurrentUserParticipated).toBe(false);
+        });
+
+        it("is not set by the current user's reaction to a thread event", async () => {
+            const { client, thread } = await createThreadWithoutMe();
+
+            thread.addEvent(mkReaction(thread.rootEvent!, client, myUserId, roomId), false);
+
+            expect(thread.hasCurrentUserParticipated).toBe(false);
         });
     });
 });
@@ -998,6 +1281,21 @@ function createThreadMessage(threadId: string, user: string, room: string, msg: 
         rootEventId: threadId,
         replyToEventId: threadId,
     });
+}
+
+/**
+ * Create a window on the live end of a thread that moves forward one event for
+ * each live event, as element-web's TimelinePanel does while scrolled to the bottom.
+ */
+async function followLiveTimeline(client: MatrixClient, thread: Thread): Promise<TimelineWindow> {
+    const timelineWindow = new TimelineWindow(client, thread.timelineSet);
+    await timelineWindow.load();
+    thread.timelineSet.on(RoomEvent.Timeline, (_event, _room, toStartOfTimeline, _removed, data) => {
+        if (!toStartOfTimeline && data.liveEvent) {
+            void timelineWindow.paginate(Direction.Forward, 1, false);
+        }
+    });
+    return timelineWindow;
 }
 
 /**
@@ -1028,13 +1326,13 @@ function createClient(canSupport = new Map()): MatrixClient {
     client.reEmitter = mock(ReEmitter, "ReEmitter");
     client.canSupport = canSupport;
 
-    jest.spyOn(client, "supportsThreads").mockReturnValue(true);
-    jest.spyOn(client, "getEventMapper").mockReturnValue(eventMapperFor(client, {}));
+    vi.spyOn(client, "supportsThreads").mockReturnValue(true);
+    vi.spyOn(client, "getEventMapper").mockReturnValue(eventMapperFor(client, {}));
 
     // Mock methods that call out to HTTP endpoints
-    jest.spyOn(client, "paginateEventTimeline").mockResolvedValue(true);
-    jest.spyOn(client, "relations").mockResolvedValue({ events: [] });
-    jest.spyOn(client, "fetchRoomEvent").mockResolvedValue({});
+    vi.spyOn(client, "paginateEventTimeline").mockResolvedValue(true);
+    vi.spyOn(client, "relations").mockResolvedValue({ events: [] });
+    vi.spyOn(client, "fetchRoomEvent").mockResolvedValue({});
 
     return client;
 }

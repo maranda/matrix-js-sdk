@@ -1,7 +1,3 @@
-/**
- * @jest-environment jsdom
- */
-
 /*
 Copyright 2022 The Matrix.org Foundation C.I.C.
 
@@ -20,15 +16,13 @@ limitations under the License.
 
 // We have to use EventEmitter here to mock part of the matrix-widget-api
 // project, which doesn't know about our TypeEventEmitter implementation at all
-// eslint-disable-next-line no-restricted-imports
-import { EventEmitter } from "events";
-import { type MockedObject } from "jest-mock";
+import { EventEmitter } from "node:events";
+import { type MockedObject, type MockInstance } from "vitest";
 import {
     type WidgetApi,
     WidgetApiToWidgetAction,
     MatrixCapabilities,
     type ITurnServer,
-    type IOpenIDCredentials,
     type ISendEventFromWidgetResponseData,
     WidgetApiResponseError,
     UnstableApiVersion,
@@ -36,8 +30,22 @@ import {
     type IRoomEvent,
 } from "matrix-widget-api";
 
-import { createRoomWidgetClient, MatrixError, MsgType, UpdateDelayedEventAction } from "../../src/matrix";
-import { MatrixClient, ClientEvent, type ITurnServer as IClientTurnServer } from "../../src/client";
+import {
+    createRoomWidgetClient,
+    EventStatus,
+    EventType,
+    type IEvent,
+    MatrixError,
+    MsgType,
+    UpdateDelayedEventAction,
+} from "../../src/matrix";
+import {
+    MatrixClient,
+    ClientEvent,
+    type IStartClientOpts,
+    type ITurnServer as IClientTurnServer,
+} from "../../src/client";
+import { AutoDiscovery } from "../../src/autodiscovery";
 import { SyncState } from "../../src/sync";
 import { type ICapabilities, type RoomWidgetClient } from "../../src/embedded";
 import { MatrixEvent } from "../../src/models/event";
@@ -45,7 +53,10 @@ import { type ToDeviceBatch } from "../../src/models/ToDeviceMessage";
 import { sleep } from "../../src/utils";
 import { SlidingSync } from "../../src/sliding-sync";
 import { logger } from "../../src/logger";
+import { ConnectionError } from "../../src/http-api/errors";
+import { UnsupportedDelayedEventsEndpointError, UnsupportedStickyEventsEndpointError } from "../../src/errors";
 import { flushPromises } from "../test-utils/flushPromises";
+import { RoomStickyEventsEvent, type RoomStickyEventsMap } from "../../src/models/room-sticky-events";
 
 const testOIDCToken = {
     access_token: "12345678",
@@ -53,57 +64,49 @@ const testOIDCToken = {
     matrix_server_name: "homeserver.oabc",
     token_type: "Bearer",
 };
+
 class MockWidgetApi extends EventEmitter {
-    public start = jest.fn().mockResolvedValue(undefined);
-    public getClientVersions = jest.fn();
-    public requestCapability = jest.fn().mockResolvedValue(undefined);
-    public requestCapabilities = jest.fn().mockResolvedValue(undefined);
-    public requestCapabilityForRoomTimeline = jest.fn().mockResolvedValue(undefined);
-    public requestCapabilityToSendEvent = jest.fn().mockResolvedValue(undefined);
-    public requestCapabilityToReceiveEvent = jest.fn().mockResolvedValue(undefined);
-    public requestCapabilityToSendMessage = jest.fn().mockResolvedValue(undefined);
-    public requestCapabilityToReceiveMessage = jest.fn().mockResolvedValue(undefined);
-    public requestCapabilityToSendState = jest.fn().mockResolvedValue(undefined);
-    public requestCapabilityToReceiveState = jest.fn().mockResolvedValue(undefined);
-    public requestCapabilityToSendToDevice = jest.fn().mockResolvedValue(undefined);
-    public requestCapabilityToReceiveToDevice = jest.fn().mockResolvedValue(undefined);
-    public sendRoomEvent = jest.fn(
-        async (eventType: string, content: unknown, roomId?: string, delay?: number, parentDelayId?: string) =>
-            delay === undefined && parentDelayId === undefined
-                ? { event_id: `$${Math.random()}` }
-                : { delay_id: `id-${Math.random()}` },
+    public start = vi.fn().mockResolvedValue(undefined);
+    public getClientVersions = vi.fn();
+    public requestCapability = vi.fn().mockResolvedValue(undefined);
+    public hasCapability = vi.fn().mockReturnValue(true);
+    public requestCapabilities = vi.fn().mockResolvedValue(undefined);
+    public requestCapabilityForRoomTimeline = vi.fn().mockResolvedValue(undefined);
+    public requestCapabilityToSendEvent = vi.fn().mockResolvedValue(undefined);
+    public requestCapabilityToReceiveEvent = vi.fn().mockResolvedValue(undefined);
+    public requestCapabilityToSendMessage = vi.fn().mockResolvedValue(undefined);
+    public requestCapabilityToReceiveMessage = vi.fn().mockResolvedValue(undefined);
+    public requestCapabilityToSendState = vi.fn().mockResolvedValue(undefined);
+    public requestCapabilityToReceiveState = vi.fn().mockResolvedValue(undefined);
+    public requestCapabilityToSendToDevice = vi.fn().mockResolvedValue(undefined);
+    public requestCapabilityToReceiveToDevice = vi.fn().mockResolvedValue(undefined);
+    public sendRoomEvent = vi.fn(async (eventType: string, content: unknown, roomId?: string, delay?: number) =>
+        delay === undefined ? { event_id: `$${Math.random()}` } : { delay_id: `id-${Math.random()}` },
     );
-    public sendStateEvent = jest.fn(
-        async (
-            eventType: string,
-            stateKey: string,
-            content: unknown,
-            roomId?: string,
-            delay?: number,
-            parentDelayId?: string,
-        ) =>
-            delay === undefined && parentDelayId === undefined
-                ? { event_id: `$${Math.random()}` }
-                : { delay_id: `id-${Math.random()}` },
+    public sendStateEvent = vi.fn(
+        async (eventType: string, stateKey: string, content: unknown, roomId?: string, delay?: number) =>
+            delay === undefined ? { event_id: `$${Math.random()}` } : { delay_id: `id-${Math.random()}` },
     );
-    public cancelScheduledDelayedEvent = jest.fn().mockResolvedValue(undefined);
-    public restartScheduledDelayedEvent = jest.fn().mockResolvedValue(undefined);
-    public sendScheduledDelayedEvent = jest.fn().mockResolvedValue(undefined);
-    public sendToDevice = jest.fn().mockResolvedValue(undefined);
-    public requestOpenIDConnectToken = jest.fn(async () => {
+    public cancelScheduledDelayedEvent = vi.fn().mockResolvedValue(undefined);
+    public restartScheduledDelayedEvent = vi.fn().mockResolvedValue(undefined);
+    public sendScheduledDelayedEvent = vi.fn().mockResolvedValue(undefined);
+    public sendToDevice = vi.fn().mockResolvedValue(undefined);
+    public requestOpenIDConnectToken = vi.fn(async () => {
         return testOIDCToken;
-        return new Promise<IOpenIDCredentials>(() => {
-            return testOIDCToken;
-        });
     });
-    public readStateEvents = jest.fn(async () => []);
-    public getTurnServers = jest.fn(async () => []);
-    public sendContentLoaded = jest.fn().mockResolvedValue(undefined);
+    public readStateEvents = vi.fn(async () => []);
+    public getTurnServers = vi.fn(async () => []);
+    public getRtcTransports = vi.fn(async () => ({ rtc_transports: [] }));
+    public requestCapabilityToGetRtcLivekitToken = vi.fn().mockResolvedValue(undefined);
+    public requestCapabilityToDelegateRtcLivekitDelayedLeave = vi.fn().mockResolvedValue(undefined);
+    public getRtcLivekitToken = vi.fn(async () => ({ jwt: "" }));
+    public delegateRtcLivekitDelayedLeave = vi.fn(async () => ({}));
+    public sendContentLoaded = vi.fn().mockResolvedValue(undefined);
 
     public transport = {
-        reply: jest.fn(),
-        send: jest.fn(),
-        sendComplete: jest.fn(),
+        reply: vi.fn(),
+        send: vi.fn(),
+        sendComplete: vi.fn(),
     };
 
     /**
@@ -133,9 +136,11 @@ declare module "../../src/types" {
 describe("RoomWidgetClient", () => {
     let widgetApi: MockedObject<WidgetApi>;
     let client: MatrixClient;
+    const fetchFn = vi.fn<typeof fetch>();
 
     beforeEach(() => {
         widgetApi = new MockWidgetApi([UnstableApiVersion.MSC2762_UPDATE_STATE]) as unknown as MockedObject<WidgetApi>;
+        fetchFn.mockReset().mockRejectedValue(new TypeError("fetch failed"));
     });
 
     afterEach(() => {
@@ -153,7 +158,7 @@ describe("RoomWidgetClient", () => {
             widgetApi,
             capabilities,
             "!1:example.org",
-            { baseUrl, userId },
+            { baseUrl, userId, fetchFn },
             sendContentLoaded,
         );
         expect(widgetApi.start).toHaveBeenCalled(); // needs to have been called early in order to not miss messages
@@ -171,6 +176,8 @@ describe("RoomWidgetClient", () => {
                 "org.matrix.rageshake_request",
                 { request_id: 123 },
                 "!1:example.org",
+                undefined,
+                undefined,
             );
         });
 
@@ -178,7 +185,7 @@ describe("RoomWidgetClient", () => {
             await makeClient({ sendEvent: ["org.matrix.rageshake_request"] });
             widgetApi.sendRoomEvent.mockResolvedValueOnce({
                 room_id: "!1:example.org",
-                delay_id: `id-${Math.random}`,
+                delay_id: `id-${Math.random()}`,
             });
             await expect(
                 client.sendEvent("!1:example.org", "org.matrix.rageshake_request", { request_id: 123 }),
@@ -230,7 +237,7 @@ describe("RoomWidgetClient", () => {
                 );
                 expect(widgetApi.requestCapabilityForRoomTimeline).toHaveBeenCalledWith("!1:example.org");
                 expect(widgetApi.requestCapabilityToReceiveEvent).toHaveBeenCalledWith("org.matrix.rageshake_request");
-                const injectSpy = jest.spyOn((client as any).syncApi, "injectRoomEvents");
+                const injectSpy = vi.spyOn((client as any).syncApi, "injectRoomEvents");
                 const widgetSendEmitter = new EventEmitter();
                 const widgetSendPromise = new Promise<void>((resolve) =>
                     widgetSendEmitter.once("send", () => resolve()),
@@ -261,7 +268,7 @@ describe("RoomWidgetClient", () => {
             });
             it("get response then local echo", async () => {
                 await sleep(600);
-                const { injectSpy, resolveWidgetSend } = await setupRemoteEcho();
+                const { injectSpy, resolveWidgetSend } = setupRemoteEcho();
 
                 // Begin by sending an event:
                 client.sendEvent("!1:example.org", "org.matrix.rageshake_request", { request_id: 12 }, "widgetTxId");
@@ -285,10 +292,15 @@ describe("RoomWidgetClient", () => {
 
             it("get local echo then response", async () => {
                 await sleep(600);
-                const { injectSpy, resolveWidgetSend } = await setupRemoteEcho();
+                const { injectSpy, resolveWidgetSend } = setupRemoteEcho();
 
                 // Begin by sending an event:
-                client.sendEvent("!1:example.org", "org.matrix.rageshake_request", { request_id: 12 }, "widgetTxId");
+                void client.sendEvent(
+                    "!1:example.org",
+                    "org.matrix.rageshake_request",
+                    { request_id: 12 },
+                    "widgetTxId",
+                );
                 // we do not expect it to be send -- until we call `resolveWidgetSend`
                 expect(injectSpy).not.toHaveBeenCalled();
 
@@ -310,7 +322,7 @@ describe("RoomWidgetClient", () => {
             });
             it("__ local echo then response", async () => {
                 await sleep(600);
-                const { injectSpy, resolveWidgetSend } = await setupRemoteEcho();
+                const { injectSpy, resolveWidgetSend } = setupRemoteEcho();
 
                 // Begin by sending an event:
                 client.sendEvent("!1:example.org", "org.matrix.rageshake_request", { request_id: 12 }, "widgetTxId");
@@ -357,10 +369,10 @@ describe("RoomWidgetClient", () => {
 
         it("handles widget errors with generic error data", async () => {
             const error = new Error("failed to send");
-            widgetApi.transport.send.mockRejectedValue(error);
+            vi.mocked(widgetApi.transport.send).mockRejectedValue(error);
 
             await makeClient({ sendEvent: ["org.matrix.rageshake_request"] });
-            widgetApi.sendRoomEvent.mockImplementation(widgetApi.transport.send);
+            widgetApi.sendRoomEvent.mockImplementation(widgetApi.transport.send as any);
 
             await expect(
                 client.sendEvent("!1:example.org", "org.matrix.rageshake_request", { request_id: 123 }),
@@ -383,73 +395,53 @@ describe("RoomWidgetClient", () => {
                     response: errorData,
                 },
             });
-            const matrixError = new MatrixError(errorData, errorStatusCode, errorUrl);
+            const matrixError = new MatrixError(errorData, errorStatusCode, errorUrl, undefined, expect.any(Headers));
 
-            widgetApi.transport.send.mockRejectedValue(widgetError);
+            vi.mocked(widgetApi.transport.send).mockRejectedValue(widgetError);
 
             await makeClient({ sendEvent: ["org.matrix.rageshake_request"] });
-            widgetApi.sendRoomEvent.mockImplementation(widgetApi.transport.send);
+            widgetApi.sendRoomEvent.mockImplementation(widgetApi.transport.send as any);
 
             await expect(
                 client.sendEvent("!1:example.org", "org.matrix.rageshake_request", { request_id: 123 }),
-            ).rejects.toThrow(matrixError);
+            ).rejects.toStrictEqual(matrixError);
         });
     });
 
     describe("delayed events", () => {
-        describe("when supported", () => {
-            const doesServerSupportUnstableFeatureMock = jest.fn((feature) =>
-                Promise.resolve(feature === "org.matrix.msc4140"),
-            );
+        const delayMs = 2000;
+        const delayOpts = { delay: delayMs };
 
-            beforeAll(() => {
-                MatrixClient.prototype.doesServerSupportUnstableFeature = doesServerSupportUnstableFeatureMock;
-            });
+        // The widget must not query feature support from the homeserver directly as it may not
+        // be able to reach it from its own origin.
+        afterEach(() => {
+            // eslint-disable-next-line vitest/no-standalone-expect
+            expect(fetchFn).not.toHaveBeenCalled();
+        });
 
-            afterAll(() => {
-                doesServerSupportUnstableFeatureMock.mockReset();
-            });
-
-            it("sends delayed message events", async () => {
+        describe("when the host accepts", () => {
+            it.each([delayMs, delayOpts])("sends delayed message events", async (delayMsOrOpts) => {
                 await makeClient({ sendDelayedEvents: true, sendEvent: ["org.matrix.rageshake_request"] });
                 expect(widgetApi.requestCapability).toHaveBeenCalledWith(MatrixCapabilities.MSC4157SendDelayedEvent);
                 await client._unstable_sendDelayedEvent(
                     "!1:example.org",
-                    { delay: 2000 },
+                    delayMsOrOpts,
                     null,
                     "org.matrix.rageshake_request",
-                    { request_id: 123 },
+                    {
+                        request_id: 123,
+                    },
                 );
                 expect(widgetApi.sendRoomEvent).toHaveBeenCalledWith(
                     "org.matrix.rageshake_request",
                     { request_id: 123 },
                     "!1:example.org",
-                    2000,
+                    delayMs,
                     undefined,
                 );
             });
 
-            it("sends child action delayed message events", async () => {
-                await makeClient({ sendDelayedEvents: true, sendEvent: ["org.matrix.rageshake_request"] });
-                expect(widgetApi.requestCapability).toHaveBeenCalledWith(MatrixCapabilities.MSC4157SendDelayedEvent);
-                const parentDelayId = `id-${Math.random()}`;
-                await client._unstable_sendDelayedEvent(
-                    "!1:example.org",
-                    { parent_delay_id: parentDelayId },
-                    null,
-                    "org.matrix.rageshake_request",
-                    { request_id: 123 },
-                );
-                expect(widgetApi.sendRoomEvent).toHaveBeenCalledWith(
-                    "org.matrix.rageshake_request",
-                    { request_id: 123 },
-                    "!1:example.org",
-                    undefined,
-                    parentDelayId,
-                );
-            });
-
-            it("sends delayed state events", async () => {
+            it.each([delayMs, delayOpts])("sends delayed state events", async (delayMsOrOpts) => {
                 await makeClient({
                     sendDelayedEvents: true,
                     sendState: [{ eventType: "org.example.foo", stateKey: "bar" }],
@@ -457,7 +449,7 @@ describe("RoomWidgetClient", () => {
                 expect(widgetApi.requestCapability).toHaveBeenCalledWith(MatrixCapabilities.MSC4157SendDelayedEvent);
                 await client._unstable_sendDelayedStateEvent(
                     "!1:example.org",
-                    { delay: 2000 },
+                    delayMsOrOpts,
                     "org.example.foo",
                     { hello: "world" },
                     "bar",
@@ -467,32 +459,52 @@ describe("RoomWidgetClient", () => {
                     "bar",
                     { hello: "world" },
                     "!1:example.org",
-                    2000,
-                    undefined,
+                    delayMs,
                 );
             });
 
-            it("sends child action delayed state events", async () => {
-                await makeClient({
-                    sendDelayedEvents: true,
-                    sendState: [{ eventType: "org.example.foo", stateKey: "bar" }],
-                });
-                expect(widgetApi.requestCapability).toHaveBeenCalledWith(MatrixCapabilities.MSC4157SendDelayedEvent);
-                const parentDelayId = `fg-${Math.random()}`;
-                await client._unstable_sendDelayedStateEvent(
-                    "!1:example.org",
-                    { parent_delay_id: parentDelayId },
-                    "org.example.foo",
-                    { hello: "world" },
-                    "bar",
+            describe("parent_delay_id", () => {
+                const error = new Error("Scheduling a delayed event with a parent_delay_id is no longer supported");
+
+                it.each([{}, delayOpts])(
+                    "rejects sending a delayed message event with a parent_delay_id",
+                    async (delayOpts) => {
+                        await makeClient({ sendDelayedEvents: true, sendEvent: ["org.matrix.rageshake_request"] });
+                        expect(widgetApi.requestCapability).toHaveBeenCalledWith(
+                            MatrixCapabilities.MSC4157SendDelayedEvent,
+                        );
+                        await expect(
+                            client._unstable_sendDelayedEvent(
+                                "!1:example.org",
+                                { parent_delay_id: "d0", ...delayOpts },
+                                null,
+                                "org.matrix.rageshake_request",
+                                { request_id: 123 },
+                            ),
+                        ).rejects.toThrow(error);
+                    },
                 );
-                expect(widgetApi.sendStateEvent).toHaveBeenCalledWith(
-                    "org.example.foo",
-                    "bar",
-                    { hello: "world" },
-                    "!1:example.org",
-                    undefined,
-                    parentDelayId,
+
+                it.each([{}, delayOpts])(
+                    "rejects sending a delayed state event with a parent_delay_id",
+                    async (delayOpts) => {
+                        await makeClient({
+                            sendDelayedEvents: true,
+                            sendState: [{ eventType: "org.example.foo", stateKey: "bar" }],
+                        });
+                        expect(widgetApi.requestCapability).toHaveBeenCalledWith(
+                            MatrixCapabilities.MSC4157SendDelayedEvent,
+                        );
+                        await expect(
+                            client._unstable_sendDelayedStateEvent(
+                                "!1:example.org",
+                                { parent_delay_id: "d0", ...delayOpts },
+                                "org.example.foo",
+                                { hello: "world" },
+                                "bar",
+                            ),
+                        ).rejects.toThrow(error);
+                    },
                 );
             });
 
@@ -503,13 +515,9 @@ describe("RoomWidgetClient", () => {
                     event_id: `$${Math.random()}`,
                 });
                 await expect(
-                    client._unstable_sendDelayedEvent(
-                        "!1:example.org",
-                        { delay: 2000 },
-                        null,
-                        "org.matrix.rageshake_request",
-                        { request_id: 123 },
-                    ),
+                    client._unstable_sendDelayedEvent("!1:example.org", 2000, null, "org.matrix.rageshake_request", {
+                        request_id: 123,
+                    }),
                 ).rejects.toThrow();
             });
 
@@ -525,7 +533,7 @@ describe("RoomWidgetClient", () => {
                 await expect(
                     client._unstable_sendDelayedStateEvent(
                         "!1:example.org",
-                        { delay: 2000 },
+                        2000,
                         "org.example.foo",
                         { hello: "world" },
                         "bar",
@@ -547,7 +555,7 @@ describe("RoomWidgetClient", () => {
                             updateDelayedEvent = widgetApi.cancelScheduledDelayedEvent;
                             break;
                         case UpdateDelayedEventAction.Restart:
-                            updateDelayedEvent = widgetApi.cancelScheduledDelayedEvent;
+                            updateDelayedEvent = widgetApi.restartScheduledDelayedEvent;
                             break;
                         case UpdateDelayedEventAction.Send:
                             updateDelayedEvent = widgetApi.sendScheduledDelayedEvent;
@@ -579,51 +587,208 @@ describe("RoomWidgetClient", () => {
             });
         });
 
-        describe("when unsupported", () => {
-            it("fails to send delayed message events", async () => {
-                await makeClient({ sendEvent: ["org.matrix.rageshake_request"] });
-                await expect(
-                    client._unstable_sendDelayedEvent(
-                        "!1:example.org",
-                        { delay: 2000 },
-                        null,
-                        "org.matrix.rageshake_request",
-                        { request_id: 123 },
-                    ),
-                ).rejects.toThrow("Server does not support");
-            });
+        describe("when the host did not grant the capability", () => {
+            it("fails to send delayed events as unsupported", async () => {
+                await makeClient({ sendDelayedEvents: true, sendEvent: ["org.matrix.rageshake_request"] });
+                widgetApi.hasCapability.mockReturnValue(false);
 
-            it("fails to send delayed state events", async () => {
-                await makeClient({ sendState: [{ eventType: "org.example.foo", stateKey: "bar" }] });
+                await expect(
+                    client._unstable_sendDelayedEvent("!1:example.org", 2000, null, "org.matrix.rageshake_request", {
+                        request_id: 123,
+                    }),
+                ).rejects.toThrow(UnsupportedDelayedEventsEndpointError);
                 await expect(
                     client._unstable_sendDelayedStateEvent(
                         "!1:example.org",
-                        { delay: 2000 },
+                        2000,
                         "org.example.foo",
                         { hello: "world" },
                         "bar",
                     ),
-                ).rejects.toThrow("Server does not support");
+                ).rejects.toThrow(UnsupportedDelayedEventsEndpointError);
+                expect(widgetApi.hasCapability).toHaveBeenCalledWith(MatrixCapabilities.MSC4157SendDelayedEvent);
+                expect(widgetApi.sendRoomEvent).not.toHaveBeenCalled();
+                expect(widgetApi.sendStateEvent).not.toHaveBeenCalled();
             });
 
-            it("fails to update delayed state events", async () => {
-                await makeClient({});
-                for (const action of [
-                    UpdateDelayedEventAction.Cancel,
-                    UpdateDelayedEventAction.Restart,
-                    UpdateDelayedEventAction.Send,
-                ]) {
-                    await expect(client._unstable_updateDelayedEvent("id", action)).rejects.toThrow(
-                        "Server does not support",
-                    );
-                }
+            it("fails to update delayed events as unsupported", async () => {
+                await makeClient({ updateDelayedEvents: true });
+                widgetApi.hasCapability.mockReturnValue(false);
+
+                await expect(
+                    client._unstable_updateDelayedEvent("id", UpdateDelayedEventAction.Cancel),
+                ).rejects.toThrow(UnsupportedDelayedEventsEndpointError);
                 for (const updateDelayedEvent of [
                     client._unstable_cancelScheduledDelayedEvent,
                     client._unstable_restartScheduledDelayedEvent,
                     client._unstable_sendScheduledDelayedEvent,
                 ]) {
-                    await expect(updateDelayedEvent.call(client, "id")).rejects.toThrow("Server does not support");
+                    await expect(updateDelayedEvent.call(client, "id")).rejects.toThrow(
+                        UnsupportedDelayedEventsEndpointError,
+                    );
                 }
+                expect(widgetApi.hasCapability).toHaveBeenCalledWith(MatrixCapabilities.MSC4157UpdateDelayedEvent);
+                expect(widgetApi.cancelScheduledDelayedEvent).not.toHaveBeenCalled();
+                expect(widgetApi.restartScheduledDelayedEvent).not.toHaveBeenCalled();
+                expect(widgetApi.sendScheduledDelayedEvent).not.toHaveBeenCalled();
+            });
+        });
+
+        describe("when the host answers with an error", () => {
+            const sendDelayedEvent = (): Promise<unknown> =>
+                client._unstable_sendDelayedEvent("!1:example.org", 2000, null, "org.matrix.rageshake_request", {
+                    request_id: 123,
+                });
+            const sendDelayedStateEvent = (): Promise<unknown> =>
+                client._unstable_sendDelayedStateEvent(
+                    "!1:example.org",
+                    2000,
+                    "org.example.foo",
+                    { hello: "world" },
+                    "bar",
+                );
+            /**
+             * Starts a client whose host answers every request with an error, delivered the way the widget's
+             * transport delivers it. The client wraps the transport on creation, so the error is set up before
+             * and the widget API methods are routed through the wrapper after.
+             */
+            const hostError = async (data: WidgetApiResponseError["data"]): Promise<void> => {
+                const error = new WidgetApiResponseError("Error sending event", data);
+                vi.mocked(widgetApi.transport.send).mockRejectedValue(error);
+                await makeClient({
+                    sendDelayedEvents: true,
+                    updateDelayedEvents: true,
+                    sendEvent: ["org.matrix.rageshake_request"],
+                    sendState: [{ eventType: "org.example.foo", stateKey: "bar" }],
+                });
+                for (const method of [
+                    widgetApi.sendRoomEvent,
+                    widgetApi.sendStateEvent,
+                    widgetApi.cancelScheduledDelayedEvent,
+                    widgetApi.restartScheduledDelayedEvent,
+                    widgetApi.sendScheduledDelayedEvent,
+                ]) {
+                    method.mockImplementation(widgetApi.transport.send as any);
+                }
+            };
+            const matrixApiError = (errcode: string, httpStatus: number): WidgetApiResponseError["data"] => ({
+                matrix_api_error: {
+                    http_status: httpStatus,
+                    http_headers: {},
+                    url: "http://example.org",
+                    response: { errcode, error: errcode },
+                },
+            });
+
+            it("reports a homeserver without the delayed events API as unsupported", async () => {
+                // Synapse answers an unknown route with a 404 M_UNRECOGNIZED
+                await hostError(matrixApiError("M_UNRECOGNIZED", 404));
+
+                for (const [request, clientEndpoint] of [
+                    [sendDelayedEvent, "sendDelayedEvent"],
+                    [sendDelayedStateEvent, "sendDelayedStateEvent"],
+                    [
+                        () => client._unstable_updateDelayedEvent("id", UpdateDelayedEventAction.Cancel),
+                        "updateDelayedEvent",
+                    ],
+                    [() => client._unstable_cancelScheduledDelayedEvent("id"), "cancelScheduledDelayedEvent"],
+                    [() => client._unstable_restartScheduledDelayedEvent("id"), "restartScheduledDelayedEvent"],
+                    [() => client._unstable_sendScheduledDelayedEvent("id"), "sendScheduledDelayedEvent"],
+                ] as const) {
+                    const promise = request();
+                    await expect(promise).rejects.toThrow(UnsupportedDelayedEventsEndpointError);
+                    await expect(promise).rejects.toMatchObject({
+                        clientEndpoint,
+                        cause: expect.any(MatrixError),
+                    });
+                }
+            });
+
+            it("passes on any other error from the homeserver as a MatrixError", async () => {
+                // The membership manager decides what to retry, so nothing may be reported as unsupported:
+                // that would make it give up on delayed events for good
+                await hostError(matrixApiError("M_FORBIDDEN", 403));
+
+                const promise = sendDelayedStateEvent();
+                await expect(promise).rejects.toBeInstanceOf(MatrixError);
+                await expect(promise).rejects.toMatchObject({ errcode: "M_FORBIDDEN", httpStatus: 403 });
+                await expect(client._unstable_cancelScheduledDelayedEvent("id")).rejects.toBeInstanceOf(MatrixError);
+            });
+
+            it("passes on a host error without Matrix API error details as it is", async () => {
+                // The host only attaches Matrix API error details to errors from the homeserver; its own
+                // failures, e.g. a connection error, arrive without them and may well be transient
+                await hostError({});
+
+                await expect(sendDelayedEvent()).rejects.toBeInstanceOf(WidgetApiResponseError);
+                await expect(client._unstable_restartScheduledDelayedEvent("id")).rejects.toBeInstanceOf(
+                    WidgetApiResponseError,
+                );
+            });
+
+            it("reports a widget API timeout as a connection error", async () => {
+                await makeClient({ updateDelayedEvents: true });
+                widgetApi.restartScheduledDelayedEvent.mockRejectedValue(new Error("Request timed out"));
+
+                await expect(client._unstable_restartScheduledDelayedEvent("id")).rejects.toThrow(ConnectionError);
+            });
+        });
+
+        describe("sticky delayed events", () => {
+            const sendStickyDelayedEvent = (): Promise<unknown> =>
+                client._unstable_sendStickyDelayedEvent(
+                    "!1:example.org",
+                    1000,
+                    delayMs,
+                    null,
+                    "org.matrix.rageshake_request",
+                    { request_id: 123, msc4354_sticky_key: "key" },
+                );
+
+            it("sends sticky delayed events", async () => {
+                await makeClient({
+                    sendDelayedEvents: true,
+                    sendSticky: true,
+                    sendEvent: ["org.matrix.rageshake_request"],
+                });
+                widgetApi.sendRoomEvent.mockResolvedValue({ room_id: "!1:example.org", delay_id: "id" });
+
+                await expect(sendStickyDelayedEvent()).resolves.toEqual({ delay_id: "id" });
+                expect(widgetApi.sendRoomEvent).toHaveBeenCalledWith(
+                    "org.matrix.rageshake_request",
+                    { request_id: 123, msc4354_sticky_key: "key" },
+                    "!1:example.org",
+                    delayMs,
+                    1000,
+                );
+            });
+
+            it("fails as unsupported without the capability to send delayed events", async () => {
+                await makeClient({
+                    sendDelayedEvents: true,
+                    sendSticky: true,
+                    sendEvent: ["org.matrix.rageshake_request"],
+                });
+                widgetApi.hasCapability.mockImplementation(
+                    (capability) => capability !== MatrixCapabilities.MSC4157SendDelayedEvent,
+                );
+
+                await expect(sendStickyDelayedEvent()).rejects.toThrow(UnsupportedDelayedEventsEndpointError);
+                expect(widgetApi.sendRoomEvent).not.toHaveBeenCalled();
+            });
+
+            it("fails as unsupported without the capability to send sticky events", async () => {
+                await makeClient({
+                    sendDelayedEvents: true,
+                    sendSticky: true,
+                    sendEvent: ["org.matrix.rageshake_request"],
+                });
+                widgetApi.hasCapability.mockImplementation(
+                    (capability) => capability !== MatrixCapabilities.MSC4407SendStickyEvent,
+                );
+
+                await expect(sendStickyDelayedEvent()).rejects.toThrow(UnsupportedStickyEventsEndpointError);
+                expect(widgetApi.sendRoomEvent).not.toHaveBeenCalled();
             });
         });
     });
@@ -683,7 +848,7 @@ describe("RoomWidgetClient", () => {
             await makeClient({ sendState: [{ eventType: "org.example.foo", stateKey: "bar" }] });
             widgetApi.sendStateEvent.mockResolvedValueOnce({
                 room_id: "!1:example.org",
-                delay_id: `id-${Math.random}`,
+                delay_id: `id-${Math.random()}`,
             });
             await expect(
                 client.sendStateEvent("!1:example.org", "org.example.foo", { hello: "world" }, "bar"),
@@ -770,7 +935,7 @@ describe("RoomWidgetClient", () => {
 
                 const emittedEvent = new Promise<MatrixEvent>((resolve) => client.once(ClientEvent.Event, resolve));
                 const emittedSync = new Promise<SyncState>((resolve) => client.once(ClientEvent.Sync, resolve));
-                const logSpy = jest.spyOn(logger, "error");
+                const logSpy = vi.spyOn(logger, "error");
                 widgetApi.emit(
                     `action:${WidgetApiToWidgetAction.SendEvent}`,
                     new CustomEvent(`action:${WidgetApiToWidgetAction.SendEvent}`, { detail: { data: event } }),
@@ -846,6 +1011,252 @@ describe("RoomWidgetClient", () => {
             for (const room of client.getRooms()) {
                 expect(room.currentState.getStateEvents("org.example.foo", "bar")).toBe(null);
             }
+        });
+    });
+
+    describe("sticky events", () => {
+        describe("when supported", () => {
+            const doesServerSupportUnstableFeatureMock = vi.fn((feature) =>
+                Promise.resolve(feature === "org.matrix.msc4354"),
+            );
+
+            beforeAll(() => {
+                MatrixClient.prototype.doesServerSupportUnstableFeature = doesServerSupportUnstableFeatureMock;
+            });
+
+            afterAll(() => {
+                doesServerSupportUnstableFeatureMock.mockReset();
+            });
+
+            it("requests capabilities when set", async () => {
+                await makeClient({ sendSticky: true, receiveSticky: true });
+                expect(widgetApi.requestCapability).toHaveBeenCalledWith(MatrixCapabilities.MSC4407SendStickyEvent);
+                expect(widgetApi.requestCapability).toHaveBeenCalledWith(MatrixCapabilities.MSC4407ReceiveStickyEvent);
+            });
+
+            it("does not request capabilities when unset", async () => {
+                await makeClient({});
+                expect(widgetApi.requestCapability).not.toHaveBeenCalledWith(MatrixCapabilities.MSC4407SendStickyEvent);
+                expect(widgetApi.requestCapability).not.toHaveBeenCalledWith(
+                    MatrixCapabilities.MSC4407ReceiveStickyEvent,
+                );
+            });
+
+            it("sends", async () => {
+                await makeClient({ sendEvent: [EventType.RTCMembershipStable], sendSticky: true });
+                expect(widgetApi.requestCapabilityForRoomTimeline).toHaveBeenCalledWith("!1:example.org");
+                expect(widgetApi.requestCapabilityToSendEvent).toHaveBeenCalledWith(EventType.RTCMembershipStable);
+                expect(widgetApi.requestCapability).toHaveBeenCalledWith(MatrixCapabilities.MSC4407SendStickyEvent);
+                doesServerSupportUnstableFeatureMock.mockClear();
+                await client._unstable_sendStickyEvent("!1:example.org", 2000, null, EventType.RTCMembershipStable, {
+                    slot_id: "m.call#ROOM",
+                    member: { id: "test", membership: "leave" },
+                    msc4354_sticky_key: "test",
+                });
+                expect(widgetApi.sendRoomEvent).toHaveBeenCalledWith(
+                    EventType.RTCMembershipStable,
+                    { slot_id: "m.call#ROOM", member: { id: "test", membership: "leave" }, msc4354_sticky_key: "test" },
+                    "!1:example.org",
+                    undefined,
+                    2000,
+                );
+                // The host's capability grant is what matters for a widget, not the homeserver's feature list.
+                expect(widgetApi.hasCapability).toHaveBeenCalledWith(MatrixCapabilities.MSC4407SendStickyEvent);
+                expect(doesServerSupportUnstableFeatureMock).not.toHaveBeenCalled();
+            });
+
+            it.each([0, -1000, 1.5])("rejects a sticky duration of %s", async (duration) => {
+                await makeClient({ sendEvent: [EventType.RTCMembershipStable], sendSticky: true });
+                await expect(
+                    client._unstable_sendStickyEvent("!1:example.org", duration, null, EventType.RTCMembershipStable, {
+                        slot_id: "m.call#ROOM",
+                        member: { id: "test", membership: "leave" },
+                        msc4354_sticky_key: "test",
+                    }),
+                ).rejects.toThrow("Sticky duration must be a positive integer");
+                expect(widgetApi.sendRoomEvent).not.toHaveBeenCalled();
+            });
+
+            it("receives (adds, updates, then removes when redacted)", async () => {
+                await makeClient({ receiveEvent: [EventType.RTCMembershipStable, EventType.RoomRedaction] });
+                const room = client.getRoom("!1:example.org")!;
+
+                function expectStickyEvents(events: IEvent[]) {
+                    expect([...room._unstable_getStickyEvents()].map((e) => e.getEffectiveEvent())).toEqual(events);
+                }
+
+                async function sendAndExpectStickyUpdate(
+                    eventToSend: IEvent,
+                    added: IEvent[],
+                    updated: { current: IEvent; previous: IEvent }[],
+                    removed: IEvent[],
+                ) {
+                    const emittedStickyUpdate = new Promise<
+                        Parameters<RoomStickyEventsMap[RoomStickyEventsEvent.Update]>
+                    >((resolve) => room.once(RoomStickyEventsEvent.Update, (...args) => resolve(args)));
+
+                    widgetApi.emit(
+                        `action:${WidgetApiToWidgetAction.SendEvent}`,
+                        new CustomEvent(`action:${WidgetApiToWidgetAction.SendEvent}`, {
+                            detail: { data: eventToSend },
+                        }),
+                    );
+
+                    const [addedReceived, updatedReceived, removedReceived] = await emittedStickyUpdate;
+                    expect(addedReceived.map((e) => e.getEffectiveEvent())).toEqual(added);
+                    expect(
+                        updatedReceived.map(({ current, previous }) => ({
+                            current: current.getEffectiveEvent(),
+                            previous: previous.getEffectiveEvent(),
+                        })),
+                    ).toEqual(updated);
+                    expect(removedReceived.map((e) => e.getEffectiveEvent())).toEqual(removed);
+                }
+
+                // First, add a new sticky event to the map. The client should emit.
+                const event1 = new MatrixEvent({
+                    type: EventType.RTCMembershipStable,
+                    event_id: "$pduhfiidph",
+                    room_id: "!1:example.org",
+                    sender: "@alice:example.org",
+                    msc4354_sticky: { duration_ms: 1200000 },
+                    content: {
+                        slot_id: "m.call#ROOM",
+                        member: { id: "test", membership: "leave" },
+                        msc4354_sticky_key: "test",
+                    },
+                }).getEffectiveEvent();
+                await sendAndExpectStickyUpdate(event1, [event1], [], []);
+                // It should remain cached in the sticky map
+                expectStickyEvents([event1]);
+
+                // Next, update the same key in the sticky map
+                const event2 = new MatrixEvent({
+                    type: EventType.RTCMembershipStable,
+                    event_id: "$zshgyutptfh",
+                    room_id: "!1:example.org",
+                    sender: "@alice:example.org",
+                    msc4354_sticky: { duration_ms: 1200000 },
+                    content: {
+                        slot_id: "m.call#ROOM",
+                        member: { id: "test", membership: "leave" },
+                        msc4354_sticky_key: "test",
+                    },
+                }).getEffectiveEvent();
+                await sendAndExpectStickyUpdate(event2, [], [{ current: event2, previous: event1 }], []);
+                expectStickyEvents([event2]);
+
+                // Next, redact the second event. Because it has the first as a predecessor, the map should revert to
+                // the first event.
+                const redaction1 = new MatrixEvent({
+                    type: EventType.RoomRedaction,
+                    event_id: "$cimoexnvz",
+                    room_id: "!1:example.org",
+                    sender: "@alice:example.org",
+                    redacts: event2.event_id,
+                    content: { redacts: event2.event_id },
+                }).getEffectiveEvent();
+                await sendAndExpectStickyUpdate(redaction1, [], [{ current: event1, previous: event2 }], []);
+                expectStickyEvents([event1]);
+
+                // Finally, redact the first event. Now everything should be gone from the map.
+                const redaction2 = new MatrixEvent({
+                    type: EventType.RoomRedaction,
+                    event_id: "$drgzmenlh",
+                    room_id: "!1:example.org",
+                    sender: "@alice:example.org",
+                    redacts: event1.event_id,
+                    content: { redacts: event1.event_id },
+                }).getEffectiveEvent();
+                await sendAndExpectStickyUpdate(redaction2, [], [], [event1]);
+                expectStickyEvents([]);
+            });
+        });
+
+        describe("when unsupported", () => {
+            it("fails to send when the host withheld the capability", async () => {
+                // For a widget, support is decided by the host's capability grant rather than by the
+                // homeserver, and a missing grant is reported like a missing server feature.
+                await makeClient({ sendEvent: [EventType.RTCMembershipStable], sendSticky: true });
+                widgetApi.hasCapability.mockReturnValue(false);
+                await expect(
+                    client._unstable_sendStickyEvent("!1:example.org", 2000, null, EventType.RTCMembershipStable, {
+                        slot_id: "m.call#ROOM",
+                        member: { id: "test", membership: "leave" },
+                        msc4354_sticky_key: "test",
+                    }),
+                ).rejects.toThrow(UnsupportedStickyEventsEndpointError);
+                expect(widgetApi.sendRoomEvent).not.toHaveBeenCalled();
+            });
+
+            it("fails as unsupported when the host refuses without Matrix API error details", async () => {
+                // The host granted the capability but can't actually send sticky events, e.g. because its
+                // homeserver lacks MSC4354. No request reached the homeserver, so the error carries no
+                // Matrix API error details.
+                const hostError = new WidgetApiResponseError("Error sending event", {});
+                vi.mocked(widgetApi.transport.send).mockRejectedValue(hostError);
+
+                await makeClient({ sendEvent: [EventType.RTCMembershipStable], sendSticky: true });
+                widgetApi.sendRoomEvent.mockImplementation(widgetApi.transport.send as any);
+                const cancelPendingEvent = vi.spyOn(client, "cancelPendingEvent");
+
+                const promise = client._unstable_sendStickyEvent(
+                    "!1:example.org",
+                    2000,
+                    null,
+                    EventType.RTCMembershipStable,
+                    { slot_id: "m.call#ROOM", member: { id: "test", membership: "leave" }, msc4354_sticky_key: "test" },
+                );
+                await expect(promise).rejects.toThrow(UnsupportedStickyEventsEndpointError);
+                await expect(promise).rejects.toMatchObject({ clientEndpoint: "sendStickyEvent", cause: hostError });
+
+                // The local echo of the failed sticky event was dropped rather than left behind as unsent,
+                // since callers send a regular event in its place.
+                expect(cancelPendingEvent).toHaveBeenCalledTimes(1);
+                const room = client.getRoom("!1:example.org")!;
+                expect(
+                    room
+                        .getLiveTimeline()
+                        .getEvents()
+                        .filter((e) => e.status === EventStatus.NOT_SENT),
+                ).toEqual([]);
+            });
+
+            it("rethrows a refusal that carries Matrix API error details", async () => {
+                // Matrix API error details only accompany errors from requests the host made to the
+                // homeserver, so this one came from the homeserver rather than from a host unable to
+                // send sticky events. It must not trigger a fallback to a regular event.
+                const errorStatusCode = 403;
+                const errorUrl = "http://example.org";
+                const errorData = { errcode: "M_FORBIDDEN", error: "Forbidden" };
+                const widgetError = new WidgetApiResponseError("Error sending event", {
+                    matrix_api_error: {
+                        http_status: errorStatusCode,
+                        http_headers: {},
+                        url: errorUrl,
+                        response: errorData,
+                    },
+                });
+                const matrixError = new MatrixError(
+                    errorData,
+                    errorStatusCode,
+                    errorUrl,
+                    undefined,
+                    expect.any(Headers),
+                );
+                vi.mocked(widgetApi.transport.send).mockRejectedValue(widgetError);
+
+                await makeClient({ sendEvent: [EventType.RTCMembershipStable], sendSticky: true });
+                widgetApi.sendRoomEvent.mockImplementation(widgetApi.transport.send as any);
+
+                await expect(
+                    client._unstable_sendStickyEvent("!1:example.org", 2000, null, EventType.RTCMembershipStable, {
+                        slot_id: "m.call#ROOM",
+                        member: { id: "test", membership: "leave" },
+                        msc4354_sticky_key: "test",
+                    }),
+                ).rejects.toStrictEqual(matrixError);
+            });
         });
     });
 
@@ -962,15 +1373,15 @@ describe("RoomWidgetClient", () => {
         });
     });
 
-    describe("oidc token", () => {
-        it("requests an oidc token", async () => {
+    describe("oauth2 token", () => {
+        it("requests an oauth2 token", async () => {
             await makeClient({});
             expect(await client.getOpenIdToken()).toStrictEqual(testOIDCToken);
         });
 
         it("handles widget errors with generic error data", async () => {
             const error = new Error("failed to get token");
-            widgetApi.transport.sendComplete.mockRejectedValue(error);
+            vi.mocked(widgetApi.transport.sendComplete).mockRejectedValue(error);
 
             await makeClient({});
             widgetApi.requestOpenIDConnectToken.mockImplementation(widgetApi.transport.sendComplete as any);
@@ -994,9 +1405,9 @@ describe("RoomWidgetClient", () => {
                     response: errorData,
                 },
             });
-            const matrixError = new MatrixError(errorData, errorStatusCode, errorUrl);
+            const matrixError = new MatrixError(errorData, errorStatusCode, errorUrl, undefined, expect.any(Headers));
 
-            widgetApi.transport.sendComplete.mockRejectedValue(widgetError);
+            vi.mocked(widgetApi.transport.sendComplete).mockRejectedValue(widgetError);
 
             await makeClient({});
             widgetApi.requestOpenIDConnectToken.mockImplementation(widgetApi.transport.sendComplete as any);
@@ -1055,5 +1466,181 @@ describe("RoomWidgetClient", () => {
         emitServer2!();
         expect(await emittedServer).toEqual([clientServer2]);
         expect(client.getTurnServers()).toEqual([clientServer2]);
+    });
+
+    describe("RTC transports", () => {
+        const transport = { type: "livekit", livekit_service_url: "https://livekit-jwt.example.com" };
+
+        it("requests the capability when opted in", async () => {
+            await makeClient({ rtcTransports: true });
+            expect(widgetApi.requestCapability).toHaveBeenCalledWith(MatrixCapabilities.MSC4515RtcTransports);
+        });
+
+        it("does not request the capability when not opted in", async () => {
+            await makeClient({});
+            expect(widgetApi.requestCapability).not.toHaveBeenCalledWith(MatrixCapabilities.MSC4515RtcTransports);
+        });
+
+        it("gets RTC transports from the host", async () => {
+            widgetApi.getRtcTransports.mockResolvedValue({ rtc_transports: [transport] });
+
+            await makeClient({ rtcTransports: true });
+            expect(await client.getRTCTransports()).toEqual([transport]);
+            expect(widgetApi.getRtcTransports).toHaveBeenCalled();
+        });
+
+        it("propagates errors from the host", async () => {
+            const error = new Error("Missing capability");
+            widgetApi.getRtcTransports.mockRejectedValue(error);
+
+            await makeClient({ rtcTransports: true });
+            await expect(client.getRTCTransports()).rejects.toThrow(error);
+        });
+
+        it("maps a widget timeout to a ConnectionError", async () => {
+            widgetApi.getRtcTransports.mockRejectedValue(new Error("Request timed out"));
+
+            await makeClient({ rtcTransports: true });
+            await expect(client.getRTCTransports()).rejects.toThrow(ConnectionError);
+        });
+    });
+
+    describe("LiveKit token", () => {
+        const body = {
+            url: "wss://livekit.example.org",
+            room_id: "!1:example.org",
+            slot_id: "m.call#ROOM",
+            member_id: "xyzABCDEF10123",
+        };
+
+        it("requests the capability when opted in", async () => {
+            await makeClient({ rtcLivekitGetToken: true });
+            expect(widgetApi.requestCapability).toHaveBeenCalledWith(MatrixCapabilities.MSC4533RtcLivekitGetToken);
+        });
+
+        it("does not request the capability when not opted in", async () => {
+            await makeClient({});
+            expect(widgetApi.requestCapability).not.toHaveBeenCalledWith(MatrixCapabilities.MSC4533RtcLivekitGetToken);
+        });
+
+        it("gets a token from the host", async () => {
+            widgetApi.getRtcLivekitToken.mockResolvedValue({ jwt: "thejwt" });
+
+            await makeClient({ rtcLivekitGetToken: true }, undefined, "@alice:example.org");
+            expect(await client.getLivekitToken({ ...body, server_name: "remote.example.org" })).toEqual({
+                jwt: "thejwt",
+            });
+            expect(widgetApi.getRtcLivekitToken).toHaveBeenCalledWith({ ...body, server_name: "remote.example.org" });
+        });
+
+        it("defaults the server name to our own homeserver", async () => {
+            widgetApi.getRtcLivekitToken.mockResolvedValue({ jwt: "thejwt" });
+
+            await makeClient({ rtcLivekitGetToken: true }, undefined, "@alice:example.org");
+            expect(await client.getLivekitToken(body)).toEqual({ jwt: "thejwt" });
+            expect(widgetApi.getRtcLivekitToken).toHaveBeenCalledWith({ ...body, server_name: "example.org" });
+        });
+
+        it("throws if the server name cannot be determined", async () => {
+            await makeClient({ rtcLivekitGetToken: true });
+            await expect(client.getLivekitToken(body)).rejects.toThrow("server name");
+            expect(widgetApi.getRtcLivekitToken).not.toHaveBeenCalled();
+        });
+
+        it("propagates errors from the host", async () => {
+            const error = new Error("Missing capability");
+            widgetApi.getRtcLivekitToken.mockRejectedValue(error);
+
+            await makeClient({ rtcLivekitGetToken: true }, undefined, "@alice:example.org");
+            await expect(client.getLivekitToken(body)).rejects.toThrow(error);
+        });
+
+        it("maps a widget timeout to a ConnectionError", async () => {
+            widgetApi.getRtcLivekitToken.mockRejectedValue(new Error("Request timed out"));
+
+            await makeClient({ rtcLivekitGetToken: true }, undefined, "@alice:example.org");
+            await expect(client.getLivekitToken(body)).rejects.toThrow(ConnectionError);
+        });
+    });
+
+    describe("delegated delayed leave", () => {
+        const body = {
+            url: "wss://livekit.example.org",
+            room_id: "!1:example.org",
+            slot_id: "m.call#ROOM",
+            member_id: "xyzABCDEF10123",
+            delay_id: "1234567890",
+        };
+
+        it("requests the capability when opted in", async () => {
+            await makeClient({ rtcLivekitDelegateDelayedLeave: true });
+            expect(widgetApi.requestCapability).toHaveBeenCalledWith(
+                MatrixCapabilities.MSC4533RtcLivekitDelegateDelayedLeave,
+            );
+        });
+
+        it("does not request the capability when not opted in", async () => {
+            await makeClient({});
+            expect(widgetApi.requestCapability).not.toHaveBeenCalledWith(
+                MatrixCapabilities.MSC4533RtcLivekitDelegateDelayedLeave,
+            );
+        });
+
+        it("delegates the delayed leave event via the host", async () => {
+            await makeClient({ rtcLivekitDelegateDelayedLeave: true });
+            expect(await client.delegateDelayedLeave(body)).toEqual({});
+            expect(widgetApi.delegateRtcLivekitDelayedLeave).toHaveBeenCalledWith(body);
+        });
+
+        it("propagates errors from the host", async () => {
+            const error = new Error("Missing capability");
+            widgetApi.delegateRtcLivekitDelayedLeave.mockRejectedValue(error);
+
+            await makeClient({ rtcLivekitDelegateDelayedLeave: true });
+            await expect(client.delegateDelayedLeave(body)).rejects.toThrow(error);
+        });
+
+        it("maps a widget timeout to a ConnectionError", async () => {
+            widgetApi.delegateRtcLivekitDelayedLeave.mockRejectedValue(new Error("Request timed out"));
+
+            await makeClient({ rtcLivekitDelegateDelayedLeave: true });
+            await expect(client.delegateDelayedLeave(body)).rejects.toThrow(ConnectionError);
+        });
+    });
+
+    describe("well-known", () => {
+        let getRawClientConfig: MockInstance<typeof AutoDiscovery.getRawClientConfig>;
+
+        beforeEach(() => {
+            getRawClientConfig = vi.spyOn(AutoDiscovery, "getRawClientConfig").mockResolvedValue({});
+        });
+
+        afterEach(() => {
+            getRawClientConfig.mockRestore();
+        });
+
+        const startClient = async (opts: IStartClientOpts): Promise<void> => {
+            client = createRoomWidgetClient(widgetApi, {}, "!1:example.org", {
+                baseUrl: "https://example.org",
+                userId: "@alice:example.org",
+            });
+            widgetApi.emit("ready");
+            await client.startClient(opts);
+            await flushPromises();
+        };
+
+        it("does not fetch the well-known when clientWellKnownPollPeriod is undefined", async () => {
+            await startClient({});
+
+            expect(getRawClientConfig).not.toHaveBeenCalled();
+            expect(client.getClientWellKnown()).toBeUndefined();
+        });
+
+        it("fetches the well-known when clientWellKnownPollPeriod is set", async () => {
+            await startClient({ clientWellKnownPollPeriod: 3600 });
+
+            expect(getRawClientConfig).toHaveBeenCalledWith("example.org");
+            expect(client.getClientWellKnown()).toStrictEqual({});
+        });
     });
 });

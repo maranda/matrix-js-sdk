@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-import { mocked } from "jest-mock";
+import { type MockInstance } from "vitest";
 
 import * as utils from "../test-utils/test-utils";
 import {
@@ -28,7 +28,9 @@ import {
     MatrixEvent,
     MatrixEventEvent,
     Room,
+    RoomEvent,
 } from "../../src";
+import { type IRoomTimelineData } from "../../src/models/event-timeline-set";
 import { Thread } from "../../src/models/thread";
 import { ReEmitter } from "../../src/ReEmitter";
 
@@ -196,7 +198,7 @@ describe("EventTimelineSet", () => {
 
         it("should aggregate relations which belong to unknown timeline without adding them to any timeline", () => {
             // If threads are disabled all events go into the main timeline
-            mocked(client.supportsThreads).mockReturnValue(true);
+            vi.mocked(client.supportsThreads).mockReturnValue(true);
             const reactionEvent = utils.mkReaction(messageEvent, client, client.getSafeUserId(), roomId);
 
             const liveTimeline = eventTimelineSet.getLiveTimeline();
@@ -213,7 +215,7 @@ describe("EventTimelineSet", () => {
             });
             expect(liveTimeline.getEvents()).toHaveLength(1);
             const [event] = liveTimeline.getEvents();
-            const reactions = eventTimelineSet.relations!.getChildEventsForEvent(
+            const reactions = eventTimelineSet.relations.getChildEventsForEvent(
                 event.getId()!,
                 "m.annotation",
                 "m.reaction",
@@ -224,11 +226,88 @@ describe("EventTimelineSet", () => {
         });
     });
 
+    describe("insertEventIntoTimeline", () => {
+        let liveTimeline: EventTimeline;
+        let timelineData: IRoomTimelineData[];
+
+        beforeEach(() => {
+            liveTimeline = eventTimelineSet.getLiveTimeline();
+            timelineData = [];
+            eventTimelineSet.on(RoomEvent.Timeline, (_event, _room, _toStartOfTimeline, _removed, data) => {
+                timelineData.push(data);
+            });
+        });
+
+        function addEvent(event: MatrixEvent, timeline = liveTimeline): void {
+            eventTimelineSet.addEventToTimeline(event, timeline, { toStartOfTimeline: false, addToState: false });
+        }
+
+        function insertEvent(event: MatrixEvent, timeline: EventTimeline, liveEvent?: boolean): void {
+            eventTimelineSet.insertEventIntoTimeline(
+                event,
+                timeline,
+                timeline.getState(EventTimeline.FORWARDS)!,
+                false,
+                liveEvent,
+            );
+        }
+
+        it("does not report an inserted event as live by default", () => {
+            // e.g. an edit we fetched from the server, which may be old
+            addEvent(messageEvent);
+            const reaction = utils.mkReaction(messageEvent, client, userA, roomId, messageEvent.getTs() + 1);
+
+            insertEvent(reaction, liveTimeline);
+
+            expect(liveTimeline.getEvents()).toEqual([messageEvent, reaction]);
+            expect(timelineData.at(-1)?.liveEvent).toBe(false);
+        });
+
+        it("reports a new event as live when it lands at the end of the live timeline", () => {
+            addEvent(messageEvent);
+            const reaction = utils.mkReaction(messageEvent, client, userA, roomId, messageEvent.getTs() + 1);
+
+            insertEvent(reaction, liveTimeline, true);
+
+            expect(liveTimeline.getEvents()).toEqual([messageEvent, reaction]);
+            expect(timelineData.at(-1)?.liveEvent).toBe(true);
+        });
+
+        it("reports a new event as live when it is inserted before later events in the live timeline", () => {
+            const laterMessage = utils.mkMessage({
+                room: roomId,
+                user: userA,
+                msg: "Later",
+                event: true,
+                ts: messageEvent.getTs() + 10,
+            });
+            addEvent(messageEvent);
+            addEvent(laterMessage);
+            const reaction = utils.mkReaction(messageEvent, client, userA, roomId, messageEvent.getTs() + 1);
+
+            insertEvent(reaction, liveTimeline, true);
+
+            expect(liveTimeline.getEvents()).toEqual([messageEvent, reaction, laterMessage]);
+            expect(timelineData.at(-1)?.liveEvent).toBe(true);
+        });
+
+        it("does not report a new event as live when it is inserted into a timeline that is not live", () => {
+            // eventTimeline belongs to eventTimelineSet but is not its live timeline
+            addEvent(messageEvent, eventTimeline);
+            const reaction = utils.mkReaction(messageEvent, client, userA, roomId, messageEvent.getTs() + 1);
+
+            insertEvent(reaction, eventTimeline, true);
+
+            expect(eventTimeline.getEvents()).toEqual([messageEvent, reaction]);
+            expect(timelineData.at(-1)?.liveEvent).toBe(false);
+        });
+    });
+
     describe("addEventToTimeline (thread timeline)", () => {
         let thread: Thread;
 
         beforeEach(() => {
-            (client.supportsThreads as jest.Mock).mockReturnValue(true);
+            vi.mocked(client.supportsThreads).mockReturnValue(true);
             thread = new Thread("!thread_id:server", messageEvent, { room, client });
         });
 
@@ -306,20 +385,20 @@ describe("EventTimelineSet", () => {
         });
 
         describe("with events to be decrypted", () => {
-            let messageEventShouldAttemptDecryptionSpy: jest.SpyInstance;
-            let messageEventIsDecryptionFailureSpy: jest.SpyInstance;
+            let messageEventShouldAttemptDecryptionSpy: MockInstance;
+            let messageEventIsDecryptionFailureSpy: MockInstance;
 
-            let replyEventShouldAttemptDecryptionSpy: jest.SpyInstance;
-            let replyEventIsDecryptionFailureSpy: jest.SpyInstance;
+            let replyEventShouldAttemptDecryptionSpy: MockInstance;
+            let replyEventIsDecryptionFailureSpy: MockInstance;
 
             beforeEach(() => {
-                messageEventShouldAttemptDecryptionSpy = jest.spyOn(messageEvent, "shouldAttemptDecryption");
+                messageEventShouldAttemptDecryptionSpy = vi.spyOn(messageEvent, "shouldAttemptDecryption");
                 messageEventShouldAttemptDecryptionSpy.mockReturnValue(true);
-                messageEventIsDecryptionFailureSpy = jest.spyOn(messageEvent, "isDecryptionFailure");
+                messageEventIsDecryptionFailureSpy = vi.spyOn(messageEvent, "isDecryptionFailure");
 
-                replyEventShouldAttemptDecryptionSpy = jest.spyOn(replyEvent, "shouldAttemptDecryption");
+                replyEventShouldAttemptDecryptionSpy = vi.spyOn(replyEvent, "shouldAttemptDecryption");
                 replyEventShouldAttemptDecryptionSpy.mockReturnValue(true);
-                replyEventIsDecryptionFailureSpy = jest.spyOn(messageEvent, "isDecryptionFailure");
+                replyEventIsDecryptionFailureSpy = vi.spyOn(messageEvent, "isDecryptionFailure");
 
                 eventTimelineSet.addEventsToTimeline([messageEvent, replyEvent], true, false, eventTimeline, "foo");
             });
@@ -384,7 +463,7 @@ describe("EventTimelineSet", () => {
         let thread: Thread;
 
         beforeEach(() => {
-            (client.supportsThreads as jest.Mock).mockReturnValue(true);
+            vi.mocked(client.supportsThreads).mockReturnValue(true);
             thread = new Thread("!thread_id:server", messageEvent, { room, client });
         });
 
@@ -410,6 +489,21 @@ describe("EventTimelineSet", () => {
             expect(eventTimelineSet.canContain(event)).toBeFalsy();
         });
 
+        it("should return true if the timeline set includes threaded events and the event is a thread response", () => {
+            const eventTimelineSet = new EventTimelineSet(room, { includeThreadedEvents: true }, client);
+            const event = mkThreadResponse(replyEvent);
+            expect(eventTimelineSet.includeThreadedEvents).toBe(true);
+            expect(eventTimelineSet.canContain(event)).toBeTruthy();
+            expect(eventTimelineSet.canContain(messageEvent)).toBeTruthy();
+        });
+
+        it("should ignore includeThreadedEvents for a thread timeline set", () => {
+            const eventTimelineSet = new EventTimelineSet(room, { includeThreadedEvents: true }, client, thread);
+            const event = mkThreadResponse(replyEvent);
+            expect(eventTimelineSet.includeThreadedEvents).toBe(false);
+            expect(eventTimelineSet.canContain(event)).toBeFalsy();
+        });
+
         it("should return true if the timeline set is not for a thread and the event is a thread root", () => {
             const thread = new Thread(messageEvent.getId()!, messageEvent, { room, client });
             const eventTimelineSet = new EventTimelineSet(room, {}, client);
@@ -431,11 +525,28 @@ describe("EventTimelineSet", () => {
             const event = mkThreadResponse(messageEvent);
             expect(eventTimelineSet.canContain(event)).toBeTruthy();
         });
+
+        it("should keep a relation whose parent comes later in the same batch", () => {
+            // Back-pagination adds newest first, so a relation precedes its parent
+            const parent = utils.mkMessage({ room: roomId, user: userA, msg: "Hi!", event: true });
+            const reference = utils.mkEvent(
+                {
+                    event: true,
+                    type: "org.example.reference",
+                    user: userA,
+                    room: roomId,
+                    content: { "m.relates_to": { rel_type: "m.reference", event_id: parent.getId() } },
+                },
+                room.client,
+            );
+            eventTimelineSet.addEventsToTimeline([reference, parent], true, false, eventTimeline, "foo");
+            expect(eventTimeline.getEvents().map((e) => e.getId())).toEqual([parent.getId(), reference.getId()]);
+        });
     });
 
     describe("handleRemoteEcho", () => {
         it("should add to liveTimeline only if the event matches the filter", () => {
-            const filter = new Filter(client.getUserId()!, "test_filter");
+            const filter = new Filter(client.getUserId(), "test_filter");
             filter.setDefinition({
                 room: {
                     timeline: {

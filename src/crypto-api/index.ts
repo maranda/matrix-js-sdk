@@ -14,7 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-import type { SecretsBundle } from "@matrix-org/matrix-sdk-crypto-wasm";
 import type { IMegolmSessionData } from "../@types/crypto.ts";
 import type { ToDeviceBatch, ToDevicePayload } from "../models/ToDeviceMessage.ts";
 import { type Room } from "../models/room.ts";
@@ -31,6 +30,8 @@ import {
 } from "./keybackup.ts";
 import { type ISignatures } from "../@types/signed.ts";
 import { type MatrixEvent } from "../models/event.ts";
+import type { SecretsBundleJson } from "../@types/secrets-bundle.ts";
+import type { X509SignerResult } from "@matrix-org/matrix-sdk-crypto-wasm";
 
 /**
  * `matrix-js-sdk/lib/crypto-api`: End-to-end encryption support.
@@ -74,8 +75,6 @@ export interface StartDehydrationOpts {
 
 /**
  * Public interface to the cryptography parts of the js-sdk
- *
- * @remarks Currently, this is a work-in-progress. In time, more methods will be added here.
  */
 export interface CryptoApi {
     /**
@@ -188,7 +187,9 @@ export interface CryptoApi {
     /**
      * Check if the given user has published cross-signing keys.
      *
-     * - If the user is tracked, a `/keys/query` request is made to update locally the cross signing keys.
+     * - If the user is this user, a `/keys/query` request is made to update locally the cross signing keys.
+     * - If the user is tracked, any current `/keys/query` requests are awaited (with a timeout) and then
+     *   the locally cached information is used.
      * - If the user is not tracked locally and downloadUncached is set to true,
      *   a `/keys/query` request is made to the server to retrieve the cross signing keys.
      * - Otherwise, return false
@@ -205,7 +206,10 @@ export interface CryptoApi {
      * Get the device information for the given list of users.
      *
      * For any users whose device lists are cached (due to sharing an encrypted room with the user), the
-     * cached device data is returned.
+     * cached device data is returned, unless it is stale.
+     *
+     * If there are users with stale cached entries, wait (with some timeout) for any in-progress
+     * `/keys/query` request to complete.
      *
      * If there are uncached users, and the `downloadUncached` parameter is set to `true`,
      * a `/keys/query` request is made to the server to retrieve these devices.
@@ -262,9 +266,17 @@ export interface CryptoApi {
      *
      * This is useful if the user was previously verified but is not anymore
      * ({@link UserVerificationStatus.wasCrossSigningVerified}) and it is not possible to verify him again now.
-     *
      */
     withdrawVerificationRequirement(userId: string): Promise<void>;
+
+    /**
+     * Get the given user's public cross-signing keys, if they have published any, and we have fetched them to
+     * our store.
+     *
+     * Normally this is only useful to applications as debug info, since the SDK handles keeping track of a
+     * user's identity, and whether their devices are verified.
+     */
+    getUserCrossSigningKeys(userId: string): Promise<Partial<CrossSigningKeys> | null>;
 
     /**
      * Get the verification status of a given device.
@@ -290,6 +302,24 @@ export interface CryptoApi {
      * @throws an error if the device is unknown, or has not published any encryption keys.
      */
     setDeviceVerified(userId: string, deviceId: string, verified?: boolean): Promise<void>;
+
+    /**
+     * Mark the given device as locally blocked, or lift the block.
+     *
+     * Blocked devices do not receive any room keys from this device, so they cannot decrypt messages sent from here
+     * afterwards. The state is local to this device (it is not shared with the user's other devices or the server).
+     *
+     * A device has a single local trust state: blocking a locally verified device replaces its verified state, and
+     * {@link CryptoApi.setDeviceVerified} (with either value) replaces the blocked state. Un-blocking leaves the
+     * device unverified.
+     *
+     * @param userId - owner of the device
+     * @param deviceId - unique identifier for the device.
+     * @param blocked - whether to block the device. Defaults to 'true'.
+     *
+     * @throws an error if the device is unknown, or has not published any encryption keys.
+     */
+    setDeviceBlocked(userId: string, deviceId: string, blocked?: boolean): Promise<void>;
 
     /**
      * Cross-sign one of our own devices.
@@ -446,11 +476,16 @@ export interface CryptoApi {
 
     /**
      * Reset the encryption of the user by going through the following steps:
-     * - Remove the dehydrated device and stop the periodic creation of dehydrated devices.
-     * - Disable backing up room keys and delete any existing backups.
-     * - Remove the default secret storage key from the account data (ie: the recovery key).
-     * - Reset the cross-signing keys.
-     * - Create a new key backup.
+     *
+     * 1. Reset the cross-signing keys, which may require authentication.
+     * 2. Remove the dehydrated device and stop the periodic creation of dehydrated devices.
+     * 3. Disable backing up room keys and delete any existing backups.
+     * 4. Remove the default secret storage key from the account data (ie: the recovery key).
+     * 5. Create a new key backup.
+     *
+     * No changes are made to the crypto store until the cross-signing reset has been authorised.
+     * If the authentication fails or is abandoned, the existing identity, backup and secret
+     * storage, and dehydrated device are all left in place.
      *
      * Note that the dehydrated device will be removed, but will not be replaced
      * and it will not schedule creating new dehydrated devices.  To do this,
@@ -563,8 +598,11 @@ export interface CryptoApi {
      * if they match, stores the key in the crypto store by calling {@link storeSessionBackupPrivateKey},
      * which enables automatic restore of individual keys when an Unable-to-decrypt error is encountered.
      *
-     * If we are unable to fetch the key from secret storage, there is no backup on the server, or the key
-     * does not match, throws an exception.
+     * If the backup decryption key from secret storage does not match the
+     * latest backup on the server, we throw a {@link DecryptionKeyDoesNotMatchError}.
+     *
+     * If we are unable to fetch the key from secret storage or there is no backup on the server,
+     * we throw an exception.
      */
     loadSessionBackupPrivateKeyFromSecretStorage(): Promise<void>;
 
@@ -623,7 +661,6 @@ export interface CryptoApi {
      *  * Disables 4S, deleting the info for the default key, the default key pointer itself and any
      *    known 4S data (cross-signing keys and the megolm key backup key).
      *  * Deletes any dehydrated devices.
-     *  * Sets the "m.org.matrix.custom.backup_disabled" account data flag to indicate that the user has disabled backups.
      */
     disableKeyStorage(): Promise<void>;
 
@@ -652,17 +689,6 @@ export interface CryptoApi {
      * @param opts
      */
     restoreKeyBackup(opts?: KeyBackupRestoreOpts): Promise<KeyBackupRestoreResult>;
-
-    /**
-     * Restores a key backup using a passphrase.
-     * The decoded key (derived from the passphrase) is stored locally by calling {@link CryptoApi#storeSessionBackupPrivateKey}.
-     *
-     * @param passphrase - The passphrase to use to restore the key backup.
-     * @param opts
-     *
-     * @deprecated Deriving a backup key from a passphrase is not part of the matrix spec. Instead, a random key is generated and stored/shared via 4S.
-     */
-    restoreKeyBackupWithPassphrase(passphrase: string, opts?: KeyBackupRestoreOpts): Promise<KeyBackupRestoreResult>;
 
     ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////
     //
@@ -701,6 +727,18 @@ export interface CryptoApi {
      */
     startDehydration(opts?: StartDehydrationOpts | boolean): Promise<void>;
 
+    /**
+     * @returns The timestamp of the next scheduled dehydration, or `null` if no
+     * dehydration has been scheduled.
+     */
+    getNextScheduledDehydration(): Date | null;
+
+    /**
+     * @returns A promise that resolves to `true` if the dehydration key is
+     * cached locally, `false` otherwise.
+     */
+    isDehydrationKeyCached(): Promise<boolean>;
+
     ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////
     //
     // Import/export of secret keys
@@ -708,29 +746,15 @@ export interface CryptoApi {
     ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
     /**
-     * Export secrets bundle for transmitting to another device as part of OIDC QR login
+     * Export secrets bundle for transmitting to another device as part of OAuth2 QR login
      */
-    exportSecretsBundle?(): Promise<Awaited<ReturnType<SecretsBundle["to_json"]>>>;
+    exportSecretsBundle?(): Promise<SecretsBundleJson>;
 
     /**
      * Import secrets bundle transmitted from another device.
      * @param secrets - The secrets bundle received from the other device
      */
-    importSecretsBundle?(secrets: Awaited<ReturnType<SecretsBundle["to_json"]>>): Promise<void>;
-
-    ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-    //
-    // Room key history sharing (MSC4268)
-    //
-    ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-
-    /**
-     * Share any shareable E2EE history in the given room with the given recipient,
-     * as per [MSC4268](https://github.com/matrix-org/matrix-spec-proposals/pull/4268)
-     *
-     * @experimental
-     */
-    shareRoomHistoryWithUser(roomId: string, userId: string): Promise<void>;
+    importSecretsBundle?(secrets: SecretsBundleJson): Promise<void>;
 }
 
 /** A reason code for a failure to decrypt an event. */
@@ -805,6 +829,9 @@ export enum DeviceIsolationModeKind {
  *
  * Events from all senders are always decrypted (and should be decorated with message shields in case
  * of authenticity warnings, see {@link EventEncryptionInfo}).
+ *
+ * `AllDevicesIsolationMode` is used in the legacy, non-'exclude insecure devices' mode in Element Web. It is not
+ * recommended (see {@link https://github.com/matrix-org/matrix-spec-proposals/pull/4153 | MSC4153}).
  */
 export class AllDevicesIsolationMode {
     public readonly kind = DeviceIsolationModeKind.AllDevicesIsolationMode;
@@ -831,6 +858,9 @@ export class AllDevicesIsolationMode {
  *
  * Events are decrypted only if they come from a cross-signed device. Other events will result in a decryption
  * failure. (To access the failure reason, see {@link MatrixEvent.decryptionFailureReason}.)
+ *
+ * `OnlySignedDevicesIsolationMode` corresponds to the 'Exclude insecure devices' mode in Element Web, which is
+ * recommended by {@link https://github.com/matrix-org/matrix-spec-proposals/pull/4153 | MSC4153}.
  */
 export class OnlySignedDevicesIsolationMode {
     public readonly kind = DeviceIsolationModeKind.OnlySignedDevicesIsolationMode;
@@ -863,6 +893,25 @@ export interface BootstrapCrossSigningOpts {
  */
 export class UserVerificationStatus {
     /**
+     * Indicates if we have saved a known identity for this user. Typically, this means that we share a
+     * room with them (or have done in the past).
+     *
+     * If this is `false`, then the other flags ({@link isCrossSigningVerified}, {@link wasCrossSigningVerified},
+     * {@link needsUserApproval}) will also be `false`. This means that we haven't seen this user before.
+     *
+     * If this is `true`, then there are further possibilities:
+     *
+     *  - If {@link isCrossSigningVerified} returns `true`, then we have cryptographically verified the current
+     *    identity of this user: that is the highest form of trust we have.
+     *
+     *  - If {@link needsUserApproval} is `true`, that means that the user has changed their identity.
+     *
+     *  - Otherwise, the user is "TOFU trusted": we have a record of their identity, and, typically, will share
+     *    encrypted content with them as long as they retain that identity.
+     */
+    public readonly known: boolean;
+
+    /**
      * Indicates if the identity has changed in a way that needs user approval.
      *
      * This happens if the identity has changed since we first saw it, *unless* the new identity has also been verified
@@ -877,12 +926,14 @@ export class UserVerificationStatus {
      */
     public readonly needsUserApproval: boolean;
 
+    /** @internal */
     public constructor(
         private readonly crossSigningVerified: boolean,
         private readonly crossSigningVerifiedBefore: boolean,
-        private readonly tofu: boolean,
+        known: boolean,
         needsUserApproval: boolean = false,
     ) {
+        this.known = known;
         this.needsUserApproval = needsUserApproval;
     }
 
@@ -914,7 +965,7 @@ export class UserVerificationStatus {
      * @deprecated No longer supported, with the Rust crypto stack.
      */
     public isTofu(): boolean {
-        return this.tofu;
+        return false;
     }
 }
 
@@ -945,6 +996,13 @@ export class DeviceVerificationStatus {
     public readonly localVerified: boolean;
 
     /**
+     * True if the device has been marked as locally blocked via {@link CryptoApi#setDeviceBlocked}.
+     *
+     * No room keys are sent to a blocked device.
+     */
+    public readonly blocked: boolean;
+
+    /**
      * True if the client has been configured to trust cross-signed devices via {@link CryptoApi#setTrustCrossSignedDevices}.
      */
     private readonly trustCrossSignedDevices: boolean;
@@ -961,6 +1019,7 @@ export class DeviceVerificationStatus {
         this.crossSigningVerified = opts.crossSigningVerified ?? false;
         this.tofu = opts.tofu ?? false;
         this.localVerified = opts.localVerified ?? false;
+        this.blocked = opts.blocked ?? false;
         this.trustCrossSignedDevices = opts.trustCrossSignedDevices ?? false;
     }
 
@@ -1138,7 +1197,7 @@ export interface CryptoCallbacks {
             keys: Record<string, SecretStorageKeyDescription>;
         },
         name: string,
-    ) => Promise<[string, Uint8Array] | null>;
+    ) => Promise<[string, Uint8Array<ArrayBuffer>] | null>;
 
     /**
      * Called by {@link CryptoApi.bootstrapSecretStorage} when a new default secret storage key is created.
@@ -1150,7 +1209,7 @@ export interface CryptoCallbacks {
      * @param keyInfo - secret storage key info
      * @param key - private key to store
      */
-    cacheSecretStorageKey?: (keyId: string, keyInfo: SecretStorageKeyDescription, key: Uint8Array) => void;
+    cacheSecretStorageKey?: (keyId: string, keyInfo: SecretStorageKeyDescription, key: Uint8Array<ArrayBuffer>) => void;
 }
 
 /**
@@ -1204,10 +1263,15 @@ export interface CreateSecretStorageOpts {
 
 /** Types of cross-signing key */
 export enum CrossSigningKey {
-    Master = "master",
-    SelfSigning = "self_signing",
-    UserSigning = "user_signing",
+    Master = "master_key",
+    SelfSigning = "self_signing_key",
+    UserSigning = "user_signing_key",
 }
+
+/** All of a user's cross-signing keys.
+ * @see https://spec.matrix.org/v1.7/client-server-api/#post_matrixclientv3keysdevice_signingupload
+ */
+export type CrossSigningKeys = Record<CrossSigningKey, CrossSigningKeyInfo>;
 
 /**
  * Information on one of the cross-signing keys.
@@ -1231,7 +1295,7 @@ export interface GeneratedSecretStorageKey {
         name?: string;
     };
     /** The raw generated private key. */
-    privateKey: Uint8Array;
+    privateKey: Uint8Array<ArrayBuffer>;
     /** The generated key, encoded for display to the user per https://spec.matrix.org/v1.7/client-server-api/#key-representation. */
     encodedPrivateKey?: string;
 }
@@ -1284,11 +1348,17 @@ export enum EventShieldReason {
     /**
      * The (deprecated) sender_key field in the event does not match the Ed25519 key of the device that sent us the
      * decryption keys.
+     *
+     * @deprecated The sender_key field is not checked by matrix-sdk-crypto, and this value is therefore unused since
+     * the migration to matrix-sdk-crypto in v37.0.0.
      */
     MISMATCHED_SENDER_KEY,
 
     /**
      * The event was sent unencrypted in an encrypted room.
+     *
+     * @deprecated This has never been used. The fact it is here was due to a misunderstanding of the behaviour of
+     * `matrix-sdk-crypto`.
      */
     SENT_IN_CLEAR,
 
@@ -1332,6 +1402,57 @@ export interface OlmEncryptionInfo {
      */
     senderVerified: boolean;
 }
+
+/**
+ * An error thrown by loadSessionBackupPrivateKeyFromSecretStorage indicating
+ * that the decryption key found in secret storage does not match the public key
+ * of the latest backup.
+ */
+export class DecryptionKeyDoesNotMatchError extends Error {
+    public constructor(message: string) {
+        super(message);
+        this.name = "DecryptionKeyDoesNotMatchError";
+    }
+}
+
+/**
+ * The type of the user-provided JavaScript signer function for signing items
+ * via X.509.
+ *
+ * The function is called with two arguments:
+ *
+ *  * a `Uint8Array` containing the raw data to be signed (typically an object
+ *    serialised with canonical JSON).
+ *  * an {@link X509SignFnOptions} instance.
+ */
+export type X509SignFn = (message: Uint8Array, options: X509SignFnOptions) => Promise<X509SignerResult>;
+
+/**
+ * A set of utility functions that are passed into the {@link X509SignFn}.
+ */
+export type X509SignFnOptions = {
+    /**
+     * Parse the given X.509 certificate, and determine if it matches the
+     * given User ID.
+     *
+     * @param userId - The user ID to be matched against the certificate.
+     * @param certificatePem - PEM-formatted X.509 certificate.
+     *
+     * @returns `true` if the certificate matches `userId`. `false` if the certificate cannot be parsed, or if
+     * the certificate is not for the given user.
+     */
+    certMatchesUserId(userId: string, certificatePem: string): boolean;
+};
+
+/**
+ * The type of the user-provided JavaScript validity function that should
+ * return the certificate's validity period in milliseconds since the Unix
+ * epoch.
+ *
+ * The returned value must be a number representing the certificate's "not after"
+ * time, in milliseconds since the Unix epoch.
+ */
+export type X509ValidityFn = () => number;
 
 export * from "./verification.ts";
 export type * from "./keybackup.ts";

@@ -16,12 +16,10 @@ limitations under the License.
 
 import { type WidgetApi } from "matrix-widget-api";
 
-import { MemoryCryptoStore } from "./crypto/store/memory-crypto-store.ts";
 import { MemoryStore } from "./store/memory.ts";
 import { MatrixScheduler } from "./scheduler.ts";
 import { MatrixClient, type ICreateClientOpts } from "./client.ts";
 import { RoomWidgetClient, type ICapabilities } from "./embedded.ts";
-import { type CryptoStore } from "./crypto/store/base.ts";
 
 export * from "./client.ts";
 export * from "./serverCapabilities.ts";
@@ -44,7 +42,7 @@ export * from "./models/typed-event-emitter.ts";
 export * from "./models/user.ts";
 export * from "./models/device.ts";
 export * from "./models/search-result.ts";
-export * from "./oidc/index.ts";
+export * from "./oauth/index.ts";
 export * from "./scheduler.ts";
 export * from "./filter.ts";
 export * from "./timeline-window.ts";
@@ -53,10 +51,6 @@ export * from "./version-support.ts";
 export * from "./service-types.ts";
 export * from "./store/memory.ts";
 export * from "./store/indexeddb.ts";
-export * from "./crypto/store/memory-crypto-store.ts";
-export * from "./crypto/store/localStorage-crypto-store.ts";
-export * from "./crypto/store/indexeddb-crypto-store.ts";
-export type { OutgoingRoomKeyRequest } from "./crypto/store/base.ts";
 export * from "./content-repo.ts";
 export type * from "./@types/common.ts";
 export type * from "./@types/uia.ts";
@@ -71,6 +65,7 @@ export * from "./@types/location.ts";
 export * from "./@types/threepids.ts";
 export * from "./@types/auth.ts";
 export * from "./@types/polls.ts";
+export * from "./@types/retention.ts";
 export type * from "./@types/local_notifications.ts";
 export type * from "./@types/registration.ts";
 export * from "./@types/read_receipts.ts";
@@ -82,7 +77,8 @@ export * from "./models/room-summary.ts";
 export * from "./models/event-status.ts";
 export * from "./models/profile-keys.ts";
 export * from "./models/related-relations.ts";
-export type { RoomSummary } from "./client.ts";
+export { type StickyMatrixEvent, RoomStickyEventsEvent } from "./models/room-sticky-events.ts";
+export type { RoomSummary } from "./room-summary-api.ts";
 export * as ContentHelpers from "./content-helpers.ts";
 export * as SecretStorage from "./secret-storage.ts";
 export { createNewMatrixCall, CallEvent } from "./webrtc/call.ts";
@@ -111,15 +107,14 @@ export type { IHierarchyRelation as HierarchyRelation, IHierarchyRoom as Hierarc
 export { LocationAssetType } from "./@types/location.ts";
 export { DebugLogger } from "./logger.ts";
 
-let cryptoStoreFactory = (): CryptoStore => new MemoryCryptoStore();
-
 /**
- * Configure a different factory to be used for creating crypto stores
- *
- * @param fac - a function which will return a new `CryptoStore`
+ * Preload the Rust Crypto and call `initAsync` on it.
+ * Enables the downstream app to improve startup performance on the large WASM asset.
+ * Safe to be called at any time, will have no effect if Rust Crypto is already initialised.
  */
-export function setCryptoStoreFactory(fac: () => CryptoStore): void {
-    cryptoStoreFactory = fac;
+export async function preloadRustCrypto(): Promise<void> {
+    const RustCrypto = await import("./rust-crypto/index.ts");
+    await RustCrypto.preloadRustCrypto();
 }
 
 function amendClientOpts(opts: ICreateClientOpts): ICreateClientOpts {
@@ -129,7 +124,6 @@ function amendClientOpts(opts: ICreateClientOpts): ICreateClientOpts {
             localStorage: globalThis.localStorage,
         });
     opts.scheduler = opts.scheduler ?? new MatrixScheduler();
-    opts.cryptoStore = opts.cryptoStore ?? cryptoStoreFactory();
 
     return opts;
 }

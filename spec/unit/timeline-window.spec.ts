@@ -14,11 +14,11 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-import { type MockedObject } from "jest-mock";
+import { type MockedObject } from "vitest";
 
 import { type MatrixClient } from "../../src/client";
 import { EventTimelineSet } from "../../src/models/event-timeline-set";
-import { Room } from "../../src/models/room";
+import { Room, RoomEvent } from "../../src/models/room";
 import { EventTimeline } from "../../src/models/event-timeline";
 import { TimelineIndex, TimelineWindow } from "../../src/timeline-window";
 import { mkMessage } from "../test-utils/test-utils";
@@ -27,10 +27,10 @@ import { type MatrixEvent } from "../../src/models/event";
 const ROOM_ID = "roomId";
 const USER_ID = "userId";
 const mockClient = {
-    getEventTimeline: jest.fn(),
-    paginateEventTimeline: jest.fn(),
-    supportsThreads: jest.fn(),
-    getUserId: jest.fn().mockReturnValue(USER_ID),
+    getEventTimeline: vi.fn(),
+    paginateEventTimeline: vi.fn(),
+    supportsThreads: vi.fn(),
+    getUserId: vi.fn().mockReturnValue(USER_ID),
 } as unknown as MockedObject<MatrixClient>;
 
 /*
@@ -40,7 +40,7 @@ const mockClient = {
 function createTimeline(numEvents = 3, baseIndex = 1): EventTimeline {
     const room = new Room(ROOM_ID, mockClient, USER_ID);
     const timelineSet = new EventTimelineSet(room);
-    jest.spyOn(room, "getUnfilteredTimelineSet").mockReturnValue(timelineSet);
+    vi.spyOn(room, "getUnfilteredTimelineSet").mockReturnValue(timelineSet);
 
     const timeline = new EventTimeline(timelineSet);
 
@@ -97,8 +97,8 @@ function createLinkedTimelines(): [EventTimeline, EventTimeline] {
 
 describe("TimelineIndex", function () {
     beforeEach(() => {
-        jest.clearAllMocks();
-        mockClient.getEventTimeline.mockResolvedValue(undefined);
+        vi.clearAllMocks();
+        mockClient.getEventTimeline.mockResolvedValue(null);
     });
 
     describe("minIndex", function () {
@@ -192,8 +192,8 @@ describe("TimelineWindow", function () {
     }
 
     beforeEach(() => {
-        jest.clearAllMocks();
-        mockClient.getEventTimeline.mockResolvedValue(undefined);
+        vi.clearAllMocks();
+        mockClient.getEventTimeline.mockResolvedValue(null);
         mockClient.paginateEventTimeline.mockResolvedValue(false);
     });
 
@@ -202,7 +202,7 @@ describe("TimelineWindow", function () {
             const liveTimeline = createTimeline();
             const room = new Room(ROOM_ID, mockClient, USER_ID);
             const timelineSet = new EventTimelineSet(room);
-            jest.spyOn(timelineSet, "getLiveTimeline").mockReturnValue(liveTimeline);
+            vi.spyOn(timelineSet, "getLiveTimeline").mockReturnValue(liveTimeline);
 
             const timelineWindow = new TimelineWindow(mockClient, timelineSet);
             await timelineWindow.load(undefined, 2);
@@ -472,6 +472,24 @@ describe("TimelineWindow", function () {
 
             // And the unaffected one is not
             expect(idsOf(oldWindow.getEvents())).toEqual(idsOf([e5, e4, e3]));
+        });
+    });
+
+    describe("destroy", () => {
+        it("should remove the listener the constructor added to the room", function () {
+            const room = new Room(ROOM_ID, mockClient, USER_ID, { timelineSupport: true });
+            const before = room.listenerCount(RoomEvent.Timeline);
+
+            const timelineWindow = new TimelineWindow(mockClient, room.getUnfilteredTimelineSet());
+            expect(room.listenerCount(RoomEvent.Timeline)).toBe(before + 1);
+
+            timelineWindow.destroy();
+            expect(room.listenerCount(RoomEvent.Timeline)).toBe(before);
+
+            // calling it again, or on a window without a room, does nothing
+            timelineWindow.destroy();
+            expect(room.listenerCount(RoomEvent.Timeline)).toBe(before);
+            new TimelineWindow(mockClient, { room: null } as unknown as EventTimelineSet).destroy();
         });
     });
 });

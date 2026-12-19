@@ -14,9 +14,11 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-import { MatrixError, TokenRefreshLogoutError } from "./errors.ts";
-import { type IHttpOpts } from "./interface.ts";
+import { TokenRefreshLogoutError } from "./errors.ts";
+import { type AccessTokens, type IHttpOpts, type OAuth2ClientConfig } from "./interface.ts";
 import { sleep } from "../utils.ts";
+import { TokenRefresher } from "../oauth/tokenRefresher.ts";
+import { OAuth2, type ValidatedAuthMetadata } from "../oauth/index.ts";
 
 /**
  * This is an internal module. See {@link MatrixHttpApi} for the public class.
@@ -28,26 +30,40 @@ export const enum TokenRefreshOutcome {
     Logout = "logout",
 }
 
-interface Snapshot {
-    accessToken: string;
-    refreshToken?: string;
-    expiry?: Date;
-}
-
 // If the token expires in less than this time amount of time, we will eagerly refresh it before making the intended request.
 const REFRESH_IF_TOKEN_EXPIRES_WITHIN_MS = 500;
 // If we get an unknown token error and the token expires in less than this time amount of time, we will refresh it before making the intended request.
 // Otherwise, we will error as the token should not have expired yet and we need to avoid retrying indefinitely.
 const REFRESH_ON_ERROR_IF_TOKEN_EXPIRES_WITHIN_MS = 60 * 1000;
 
-type Opts = Pick<IHttpOpts, "tokenRefreshFunction" | "logger" | "refreshToken" | "accessToken">;
+type Opts = Pick<
+    IHttpOpts,
+    | "onTokenRefresh"
+    | "logger"
+    | "refreshToken"
+    | "accessToken"
+    | "oauth2ClientConfig"
+    | "authMetadataCallback"
+    | "fetchFn"
+>;
 
 /**
  * This class is responsible for managing the access token and refresh token for authenticated requests.
- * It will automatically refresh the access token when it is about to expire, and will handle unknown token errors.
+ * It will automatically refresh the tokens when the access token is about to expire and can handle
+ * Unknown Token errors (via {@link TokenManager.handleUnknownToken})
+ *
+ * It will update the {@link Opts} object with new tokens as they are refreshed, and also call the {@link IHttpOpts.onTokenRefresh} callback if provided.
  */
-export class TokenRefresher {
-    public constructor(private readonly opts: Opts) {}
+export class TokenManager {
+    /**
+     * @param opts - the HTTP options, which are updated in place as tokens are refreshed.
+     * @param getAbortSignal - optional callback returning the signal which, when aborted, should abort any
+     *     in-flight request. Called at the start of each such request.
+     */
+    public constructor(
+        private readonly opts: Opts,
+        private readonly getAbortSignal?: () => AbortSignal,
+    ) {}
 
     /**
      * Promise used to block authenticated requests during a token refresh to avoid repeated expected errors.
@@ -57,12 +73,22 @@ export class TokenRefresher {
 
     private latestTokenRefreshExpiry?: Date;
 
+    // The object at the OAuth API layer that actually does the refreshing
+    // This needs OAuth params to be fetched before it can be constructed so it starts
+    // off as undefined and is constructed once we are able to do so.
+    private tokenRefresher?: TokenRefresher;
+
+    // Tracks an in-progress attempt to discover the OAuth2 auth server metadata and construct
+    // `tokenRefresher`, so that concurrent callers wait for (and share the result of) the same attempt
+    // rather than racing to discover it independently.
+    private tokenRefresherPromise?: Promise<TokenRefresher>;
+
     /**
      * This function is called before every request to ensure that the access token is valid.
      * @returns a snapshot containing the access token and other properties which must be passed to the handleUnknownToken
      *     handler if an M_UNKNOWN_TOKEN error is encountered.
      */
-    public async prepareForRequest(): Promise<Snapshot> {
+    public async prepareForRequest(): Promise<AccessTokens> {
         // Ensure our token is refreshed before we build the headers/params
         await this.refreshIfNeeded();
 
@@ -93,14 +119,13 @@ export class TokenRefresher {
      * @param attempt - the number of attempts made for this request so far
      * @returns a TokenRefreshOutcome indicating the result of the refresh attempt
      */
-    public async handleUnknownToken(snapshot: Snapshot, attempt: number): Promise<TokenRefreshOutcome> {
+    public async handleUnknownToken(snapshot: AccessTokens, attempt: number): Promise<TokenRefreshOutcome> {
         return this._handleUnknownToken(snapshot, attempt);
     }
 
-    /* eslint-disable @typescript-eslint/naming-convention */
     private async _handleUnknownToken(): Promise<TokenRefreshOutcome>;
-    private async _handleUnknownToken(snapshot: Snapshot, attempt: number): Promise<TokenRefreshOutcome>;
-    private async _handleUnknownToken(snapshot?: Snapshot, attempt?: number): Promise<TokenRefreshOutcome> {
+    private async _handleUnknownToken(snapshot: AccessTokens, attempt: number): Promise<TokenRefreshOutcome>;
+    private async _handleUnknownToken(snapshot?: AccessTokens, attempt?: number): Promise<TokenRefreshOutcome> {
         if (snapshot?.expiry) {
             // If our token is unknown, but it should not have expired yet, then we should not refresh
             const expiresIn = snapshot.expiry.getTime() - Date.now();
@@ -133,8 +158,8 @@ export class TokenRefresher {
      * @returns Promise that resolves to a boolean - true when token was refreshed successfully
      */
     private async doTokenRefresh(attempt?: number): Promise<TokenRefreshOutcome> {
-        if (!this.opts.refreshToken || !this.opts.tokenRefreshFunction) {
-            this.opts.logger?.error("Unable to refresh token - no refresh token or refresh function");
+        if (!this.opts.refreshToken || !this.opts.oauth2ClientConfig) {
+            this.opts.logger?.error("Unable to refresh token - no refresh token or OAuth2 client config");
             return TokenRefreshOutcome.Logout;
         }
 
@@ -145,7 +170,15 @@ export class TokenRefresher {
 
         try {
             this.opts.logger?.debug("Attempting to refresh token");
-            const { accessToken, refreshToken, expiry } = await this.opts.tokenRefreshFunction(this.opts.refreshToken);
+            const tokenRefresher = await this.ensureTokenRefresher();
+            if (!tokenRefresher) {
+                // We already checked `oauth2ClientConfig` is set above, so this should be unreachable.
+                return TokenRefreshOutcome.Logout;
+            }
+
+            const { accessToken, refreshToken, expiry } = await tokenRefresher.refreshTokens(this.opts.refreshToken, {
+                abortSignal: this.getAbortSignal?.(),
+            });
             this.opts.accessToken = accessToken;
             this.opts.refreshToken = refreshToken;
             this.latestTokenRefreshExpiry = expiry;
@@ -154,8 +187,8 @@ export class TokenRefresher {
             // successfully got new tokens
             return TokenRefreshOutcome.Success;
         } catch (error) {
-            // If we get a TokenError or MatrixError, we should log out, otherwise assume transient
-            if (error instanceof TokenRefreshLogoutError || error instanceof MatrixError) {
+            // A TokenRefreshLogoutError is any error on which we should log out so… do that.
+            if (error instanceof TokenRefreshLogoutError) {
                 this.opts.logger?.error("Failed to refresh token", error);
                 return TokenRefreshOutcome.Logout;
             }
@@ -163,5 +196,79 @@ export class TokenRefresher {
             this.opts.logger?.warn("Failed to refresh token", error);
             return TokenRefreshOutcome.Failure;
         }
+    }
+
+    /**
+     * Attempt to revoke the current access and refresh tokens with the OAuth2 authorization server, e.g. as
+     * part of logging out. Does nothing if this is not an OAuth2-native session (ie. no `oauth2ClientConfig`
+     * was supplied).
+     * @throws when discovery of the auth server metadata, or revocation of either token, fails
+     */
+    public async revokeTokens(): Promise<void> {
+        const tokenRefresher = await this.ensureTokenRefresher();
+        if (!tokenRefresher) return;
+
+        const requestOpts = { abortSignal: this.getAbortSignal?.() };
+        await Promise.all(
+            [
+                this.opts.accessToken
+                    ? tokenRefresher.revokeToken(this.opts.accessToken, "access_token", requestOpts)
+                    : undefined,
+                this.opts.refreshToken
+                    ? tokenRefresher.revokeToken(this.opts.refreshToken, "refresh_token", requestOpts)
+                    : undefined,
+            ].filter((p): p is Promise<void> => p !== undefined),
+        );
+    }
+
+    /**
+     * Lazily constructs (and caches) the {@link TokenRefresher} used to talk to the OAuth2 authorization
+     * server, discovering its metadata first if this is the first time it's needed.
+     * @returns the token refresher, or undefined if no `oauth2ClientConfig` was supplied
+     * @throws when discovery of the auth server metadata fails in a way that isn't worth retrying
+     */
+    private async ensureTokenRefresher(): Promise<TokenRefresher | undefined> {
+        if (this.tokenRefresher) return this.tokenRefresher;
+        if (!this.opts.oauth2ClientConfig) return undefined;
+        if (!this.opts.authMetadataCallback) return undefined;
+
+        if (!this.tokenRefresherPromise) {
+            this.tokenRefresherPromise = this.discoverTokenRefresher(
+                this.opts.oauth2ClientConfig,
+                this.opts.authMetadataCallback,
+            );
+        }
+
+        try {
+            this.tokenRefresher = await this.tokenRefresherPromise;
+            return this.tokenRefresher;
+        } finally {
+            // Either we now have `tokenRefresher` cached and won't need this again, or discovery
+            // failed and a future call should be free to retry from scratch.
+            this.tokenRefresherPromise = undefined;
+        }
+    }
+
+    /**
+     * Discovers the OAuth2 auth server metadata and constructs the OAuth2 client and token refresher from it.
+     * Throws if the request fails.
+     */
+    private async discoverTokenRefresher(
+        config: OAuth2ClientConfig,
+        authMetaDataCallback: () => Promise<ValidatedAuthMetadata>,
+    ): Promise<TokenRefresher> {
+        const metadata = await authMetaDataCallback();
+
+        const oauth2 = new OAuth2(
+            metadata,
+            {
+                clientId: config.clientId,
+                deviceId: config.deviceId,
+            },
+            this.opts.logger,
+            { fetchFn: this.opts.fetchFn },
+        );
+
+        return new TokenRefresher(oauth2, (tokens) => this.opts.onTokenRefresh?.(tokens));
     }
 }

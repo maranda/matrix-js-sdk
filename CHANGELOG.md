@@ -1,3 +1,465 @@
+Changes in [45.4.0](https://github.com/matrix-org/matrix-js-sdk/releases/tag/v45.4.0) (2026-12-17)
+==================================================================================================
+**SECURITY** @matrix-org/matrix-sdk-crypto-wasm to v19.3.1, which includes the following changes relevant to this library:
+
++ MATRIXSEC-2026-1882 (Critical, [GHSA-f7mj-mq4w-h54w](https://github.com/matrix-org/matrix-rust-sdk/security/advisories/GHSA-f7mj-mq4w-h54w))
+
++ MATRIXSEC-2026-1897 (Critical, [GHSA-45gv-27rj-p9hg](https://github.com/matrix-org/matrix-rust-sdk/security/advisories/GHSA-45gv-27rj-p9hg))
+
++ MATRIXSEC-2026-1903 (Critical, [GHSA-847h-2gmw-xp5h](https://github.com/matrix-org/matrix-rust-sdk/security/advisories/GHSA-847h-2gmw-xp5h))
+
++ MATRIXSEC-2026-1894 (Critical, [GHSA-88h7-52fr-r3r8](https://github.com/matrix-org/matrix-rust-sdk/security/advisories/GHSA-88h7-52fr-r3r8))
+
++ [RUSTSEC-2026-0650](https://rustsec.org/advisories/RUSTSEC-2026-0650)
+
+Changes in [45.3.0](https://github.com/matrix-org/matrix-js-sdk/releases/tag/v45.3.0) (2026-12-15)
+==================================================================================================
+## 🦖 Deprecations
+
+* Mark RESTORE\_BACKUP\_ERROR\_BAD\_KEY as deprecated ([#5702](https://github.com/matrix-org/matrix-js-sdk/pull/5702)). Contributed by @richvdh.
+
+## ✨ Features
+
+* Expose a way to make an authenticated fetch ([#5751](https://github.com/matrix-org/matrix-js-sdk/pull/5751)). Contributed by @Half-Shot.
+* Handle relations to in-flight events better ([#5748](https://github.com/matrix-org/matrix-js-sdk/pull/5748)). Contributed by @t3chguy.
+* Expose a room's effective retention lifetime ([#5596](https://github.com/matrix-org/matrix-js-sdk/pull/5596)). Contributed by @marc-merino.
+* Stop key backup setup and deletion after client stop ([#5725](https://github.com/matrix-org/matrix-js-sdk/pull/5725)). Contributed by @basnijholt.
+* Add support for stable m.rtc.encryption\_key to-device message ([#5711](https://github.com/matrix-org/matrix-js-sdk/pull/5711)). Contributed by @Johennes.
+* Stop key backup work after client stop ([#5724](https://github.com/matrix-org/matrix-js-sdk/pull/5724)). Contributed by @basnijholt.
+* Add support for stable m.rtc.member events (breaking previous users of the unstable sticky event type) ([#5713](https://github.com/matrix-org/matrix-js-sdk/pull/5713)). Contributed by @Johennes.
+* Update safe room versions to include up to v12 ([#5729](https://github.com/matrix-org/matrix-js-sdk/pull/5729)). Contributed by @Half-Shot.
+* Persist IndexedDB sync data in a single transaction ([#5720](https://github.com/matrix-org/matrix-js-sdk/pull/5720)). Contributed by @basnijholt.
+* Keep fetch abort listeners until response body is read ([#5718](https://github.com/matrix-org/matrix-js-sdk/pull/5718)). Contributed by @basnijholt.
+* Add the ability for TimelineSet to `includeThreadedEvents` ([#5717](https://github.com/matrix-org/matrix-js-sdk/pull/5717)). Contributed by @t3chguy.
+* Switch to stable prefix for state\_after ([#5692](https://github.com/matrix-org/matrix-js-sdk/pull/5692)). Contributed by @dbkr.
+
+## 🐛 Bug Fixes
+
+* Prevent HTTP timeout timers from delaying Node.js process exit ([#5697](https://github.com/matrix-org/matrix-js-sdk/pull/5697)). Contributed by @xuanda0201.
+* MatrixRTC: Don't resend delayed leave event after joining without one ([#5759](https://github.com/matrix-org/matrix-js-sdk/pull/5759)). Contributed by @toger5.
+* Fix getVersions() resolving to undefined when setAccessToken() clears the cache ([#5749](https://github.com/matrix-org/matrix-js-sdk/pull/5749)). Contributed by @shyamsharmas124-commits.
+* Re-order identity reset steps to preserve backups and 4S ([#5747](https://github.com/matrix-org/matrix-js-sdk/pull/5747)). Contributed by @kaylendog.
+* Fix message send ordering issues ([#5716](https://github.com/matrix-org/matrix-js-sdk/pull/5716)). Contributed by @t3chguy.
+* Clear the sync store and start afresh if it cannot be read ([#5712](https://github.com/matrix-org/matrix-js-sdk/pull/5712)). Contributed by @OolaaPleur.
+* Remove `vitest/types` from `types` in `tsconfig.build.json` ([#5722](https://github.com/matrix-org/matrix-js-sdk/pull/5722)). Contributed by @kaylendog.
+* Fix redaction issues for sticky events ([#5637](https://github.com/matrix-org/matrix-js-sdk/pull/5637)). Contributed by @Johennes.
+* Type check the published declarations ([#5681](https://github.com/matrix-org/matrix-js-sdk/pull/5681)). Contributed by @Half-Shot.
+* Avoid checking delayed events support through /versions from embedded client ([#5704](https://github.com/matrix-org/matrix-js-sdk/pull/5704)). Contributed by @Johennes.
+
+
+Changes in [45.2.0](https://github.com/matrix-org/matrix-js-sdk/releases/tag/v45.2.0) (2026-11-24)
+==================================================================================================
+## ✨ Features
+
+* Add stable support for /delegate-delayed-leave ([#5699](https://github.com/matrix-org/matrix-js-sdk/pull/5699)). Contributed by @Johennes.
+* Add support for stable /rtc/get\_token endpoint ([#5700](https://github.com/matrix-org/matrix-js-sdk/pull/5700)). Contributed by @Johennes.
+* Add knock restricted support ([#5662](https://github.com/matrix-org/matrix-js-sdk/pull/5662)). Contributed by @florianduros.
+* Support the stable /rtc/transports endpoint ([#5679](https://github.com/matrix-org/matrix-js-sdk/pull/5679)). Contributed by @robintown.
+* Expose method to pre-load Rust Crypto WASM asset ([#5673](https://github.com/matrix-org/matrix-js-sdk/pull/5673)). Contributed by @t3chguy.
+* Add support for m.livekit RTC transport type ([#5650](https://github.com/matrix-org/matrix-js-sdk/pull/5650)). Contributed by @Johennes.
+
+## 🐛 Bug Fixes
+
+* Improvements to message retention ([#5696](https://github.com/matrix-org/matrix-js-sdk/pull/5696)). Contributed by @langleyd.
+* Encrypt delayed events if needed ([#5682](https://github.com/matrix-org/matrix-js-sdk/pull/5682)). Contributed by @Johennes.
+* Improve timeout handling when using message retention. ([#5691](https://github.com/matrix-org/matrix-js-sdk/pull/5691)). Contributed by @Half-Shot.
+* Don't log out on any Matrix error when refreshing token ([#5612](https://github.com/matrix-org/matrix-js-sdk/pull/5612)). Contributed by @dbkr.
+* MatrixRTC: Ensure we wait for membership to be calculated for sessions ([#5666](https://github.com/matrix-org/matrix-js-sdk/pull/5666)). Contributed by @Half-Shot.
+* Fix new thread replies sometimes not appearing until the thread is reopened ([#5652](https://github.com/matrix-org/matrix-js-sdk/pull/5652)). Contributed by @lowtide-lab.
+* Handle token refresh in XHR uploads ([#5663](https://github.com/matrix-org/matrix-js-sdk/pull/5663)). Contributed by @t3chguy.
+
+
+Changes in [45.1.0](https://github.com/matrix-org/matrix-js-sdk/releases/tag/v45.1.0) (2026-11-11)
+==================================================================================================
+## Security
+
+* Fixes GHSA-jx97-gwvc-pfxx
+* Includes a fix for GHSA-pqp6-f7wc-6498
+
+## ✨ Features
+
+* [Backport staging] Update matrix-sdk-crypto-wasm to v18.9.2 ([#5687](https://github.com/matrix-org/matrix-js-sdk/pull/5687)). Contributed by @RiotRobot.
+* Switch to 32 bytes of key material for MatrixRTC encryption ([#5649](https://github.com/matrix-org/matrix-js-sdk/pull/5649)). Contributed by @Johennes.
+* MSC4140: schedule delayed events through the dedicated endpoint ([#5556](https://github.com/matrix-org/matrix-js-sdk/pull/5556)). Contributed by @barodeur.
+
+## 🐛 Bug Fixes
+
+* Require sticky duration to be a positive number ([#5636](https://github.com/matrix-org/matrix-js-sdk/pull/5636)). Contributed by @Johennes.
+* MSC4140: read the delayed events capability and recognise `M_DELAY_TOO_LARGE` ([#5564](https://github.com/matrix-org/matrix-js-sdk/pull/5564)). Contributed by @barodeur.
+* Ensure sticky events are spaced at least 1ms apart for the same key ([#5638](https://github.com/matrix-org/matrix-js-sdk/pull/5638)). Contributed by @Johennes.
+* Order events for the sticky map by intended expiry ([#5634](https://github.com/matrix-org/matrix-js-sdk/pull/5634)). Contributed by @Johennes.
+* Fix decryption issues for encrypted sticky events ([#5635](https://github.com/matrix-org/matrix-js-sdk/pull/5635)). Contributed by @Johennes.
+
+
+Changes in [45.0.0](https://github.com/matrix-org/matrix-js-sdk/releases/tag/v45.0.0) (2026-10-27)
+==================================================================================================
+## 🚨 BREAKING CHANGES
+
+* Update LiveKit endpoint request types to use member\_id ([#5588](https://github.com/matrix-org/matrix-js-sdk/pull/5588)). Contributed by @robintown.
+
+## 🦖 Deprecations
+
+* MSC4140: remove parent delay IDs ([#5199](https://github.com/matrix-org/matrix-js-sdk/pull/5199)). Contributed by @AndrewFerr.
+
+## ✨ Features
+
+* Add `CryptoApi.setDeviceBlocked` ([#5613](https://github.com/matrix-org/matrix-js-sdk/pull/5613)). Contributed by @9clg6.
+* Add methods to enable publishing on remote SFUs ([#5630](https://github.com/matrix-org/matrix-js-sdk/pull/5630)). Contributed by @Johennes.
+* Add member.membership on RTC member events ([#5616](https://github.com/matrix-org/matrix-js-sdk/pull/5616)). Contributed by @Johennes.
+* Implement updated RTC to-device message format ([#5619](https://github.com/matrix-org/matrix-js-sdk/pull/5619)). Contributed by @Johennes.
+* Pin the WASM SDK to a specific release ([#5589](https://github.com/matrix-org/matrix-js-sdk/pull/5589)). Contributed by @kaylendog.
+* Add support for simplified sliding sync `expanded_timeline` ([#5614](https://github.com/matrix-org/matrix-js-sdk/pull/5614)). Contributed by @t3chguy.
+* Support the stable version of mutual rooms ([#5513](https://github.com/matrix-org/matrix-js-sdk/pull/5513)). Contributed by @CatCraftYT.
+* Strengthen the type of MatrixRTCSession.slotId ([#5611](https://github.com/matrix-org/matrix-js-sdk/pull/5611)). Contributed by @robintown.
+
+## 🐛 Bug Fixes
+
+* Honour abort() for OAuth 2.0 requests ([#5620](https://github.com/matrix-org/matrix-js-sdk/pull/5620)). Contributed by @hughns.
+* Match RTC key messages to member IDs by user, device \_and\_ member ID ([#5632](https://github.com/matrix-org/matrix-js-sdk/pull/5632)). Contributed by @Johennes.
+* Honour fetchFn for OAuth 2.0 requests ([#5618](https://github.com/matrix-org/matrix-js-sdk/pull/5618)). Contributed by @hughns.
+* Check MSC4143 support before requesting RTC transports ([#5609](https://github.com/matrix-org/matrix-js-sdk/pull/5609)). Contributed by @frastefanini.
+* Use the configured logger for OAuth 2.0 requests ([#5617](https://github.com/matrix-org/matrix-js-sdk/pull/5617)). Contributed by @hughns.
+* MSC4140: handle 409 on delayed event management in the MatrixRTC MembershipManager ([#5553](https://github.com/matrix-org/matrix-js-sdk/pull/5553)). Contributed by @barodeur.
+* Fix race condition in MatrixClient::peek corrupting room in store ([#5606](https://github.com/matrix-org/matrix-js-sdk/pull/5606)). Contributed by @t3chguy.
+* Fix crypto database being stuck open after certain crypto methods ([#5605](https://github.com/matrix-org/matrix-js-sdk/pull/5605)). Contributed by @t3chguy.
+* Correctly handle sticky TTL in the sync accumulator ([#5608](https://github.com/matrix-org/matrix-js-sdk/pull/5608)). Contributed by @Johennes.
+* Stop CapabilityPoller when fetch is in flight and stop RetentionPolicyService on stopClient ([#5604](https://github.com/matrix-org/matrix-js-sdk/pull/5604)). Contributed by @shyamsharmas124-commits.
+
+
+Changes in [44.0.0](https://github.com/matrix-org/matrix-js-sdk/releases/tag/v44.0.0) (2026-10-13)
+==================================================================================================
+## 🚨 BREAKING CHANGES
+
+* Remove deprecated MatrixRTC APIs ([#5591](https://github.com/matrix-org/matrix-js-sdk/pull/5591)). Contributed by @robintown.
+* Remove support for "oldest membership" RTC transport selection ([#5574](https://github.com/matrix-org/matrix-js-sdk/pull/5574)). Contributed by @robintown.
+* Remove distinction between LiveKit transports and transport configs ([#5573](https://github.com/matrix-org/matrix-js-sdk/pull/5573)). Contributed by @robintown.
+
+## ✨ Features
+
+* Support migration to new LiveKit transport types and endpoints ([#5587](https://github.com/matrix-org/matrix-js-sdk/pull/5587)). Contributed by @robintown.
+* Add capabilities property on RTC member events ([#5577](https://github.com/matrix-org/matrix-js-sdk/pull/5577)). Contributed by @Johennes.
+* Update matrix-sdk-crypto-wasm to v18.9.0 ([#5569](https://github.com/matrix-org/matrix-js-sdk/pull/5569)). Contributed by @kaylendog.
+
+## 🐛 Bug Fixes
+
+* Avoid blocking crypto initialization on pending room key lookups ([#5555](https://github.com/matrix-org/matrix-js-sdk/pull/5555)). Contributed by @basnijholt.
+* Handle redaction of superseded sticky events ([#5583](https://github.com/matrix-org/matrix-js-sdk/pull/5583)). Contributed by @Johennes.
+* Keep back-paginated relations whose parent is in the same batch ([#5571](https://github.com/matrix-org/matrix-js-sdk/pull/5571)). Contributed by @ara4n.
+* Retain unexpired rather than expired sticky events ([#5580](https://github.com/matrix-org/matrix-js-sdk/pull/5580)). Contributed by @Johennes.
+* Handle late-decrypted sticky events that already failed decrypting ([#5584](https://github.com/matrix-org/matrix-js-sdk/pull/5584)). Contributed by @Johennes.
+* Compare sticky events by expiry, tie breaking on the event id ([#5582](https://github.com/matrix-org/matrix-js-sdk/pull/5582)). Contributed by @Johennes.
+* Fix occasional bug where polls would not update ([#5568](https://github.com/matrix-org/matrix-js-sdk/pull/5568)). Contributed by @dbkr.
+* MatrixRTC: reset network error retries on successful (re-)join ([#5517](https://github.com/matrix-org/matrix-js-sdk/pull/5517)). Contributed by @ara4n.
+* Threads: cap concurrent initial-events fetches at 3 ([#5519](https://github.com/matrix-org/matrix-js-sdk/pull/5519)). Contributed by @ara4n.
+* Fix cached sync waiting for missing relation parents ([#5543](https://github.com/matrix-org/matrix-js-sdk/pull/5543)). Contributed by @basnijholt.
+
+
+Changes in [43.0.0](https://github.com/matrix-org/matrix-js-sdk/releases/tag/v43.0.0) (2026-09-29)
+==================================================================================================
+## 🚨 BREAKING CHANGES
+
+* Bring OAuth token refresh into the js-sdk ([#5520](https://github.com/matrix-org/matrix-js-sdk/pull/5520)). Contributed by @dbkr.
+
+## ✨ Features
+
+* Update RTC notification and decline events as per MSC4075 ([#5544](https://github.com/matrix-org/matrix-js-sdk/pull/5544)). Contributed by @Johennes.
+* Add support of the stable room summary endpoint ([#5552](https://github.com/matrix-org/matrix-js-sdk/pull/5552)). Contributed by @florianduros.
+* Let applications publish their own data in MatrixRTC memberships ([#5550](https://github.com/matrix-org/matrix-js-sdk/pull/5550)). Contributed by @ara4n.
+* Bring OAuth token refresh into the js-sdk ([#5520](https://github.com/matrix-org/matrix-js-sdk/pull/5520)). Contributed by @dbkr.
+
+## 🐛 Bug Fixes
+
+* MatrixRTC: restart the delayed leave event before extending a membership's expiry ([#5522](https://github.com/matrix-org/matrix-js-sdk/pull/5522)). Contributed by @ara4n.
+* MatrixRTC: don't let a superseded membership recalculation overwrite a newer one ([#5523](https://github.com/matrix-org/matrix-js-sdk/pull/5523)). Contributed by @ara4n.
+* Preserve read receipts of different types during sync accumulation ([#5541](https://github.com/matrix-org/matrix-js-sdk/pull/5541)). Contributed by @rubinsh.
+* Fix sync.ts to emit state events when msc4222 state\_after is enabled ([#5542](https://github.com/matrix-org/matrix-js-sdk/pull/5542)). Contributed by @maheichyk.
+* Set hasCurrentUserParticipated when the current user sends a thread reply ([#5516](https://github.com/matrix-org/matrix-js-sdk/pull/5516)). Contributed by @nathanael-h.
+* Fix type definitions on `import|exportSecretsBundle` ([#5526](https://github.com/matrix-org/matrix-js-sdk/pull/5526)). Contributed by @richvdh.
+
+
+Changes in [42.4.0](https://github.com/matrix-org/matrix-js-sdk/releases/tag/v42.4.0) (2026-09-15)
+==================================================================================================
+## ✨ Features
+
+* Add methods for ensuring a slot is open / closed ([#5524](https://github.com/matrix-org/matrix-js-sdk/pull/5524)). Contributed by @Johennes.
+* MSC4140: support getting a single delayed event ([#5504](https://github.com/matrix-org/matrix-js-sdk/pull/5504)). Contributed by @AndrewFerr.
+* Add livekit rtc cs api endpoints to client (and embedded client) ([#5496](https://github.com/matrix-org/matrix-js-sdk/pull/5496)). Contributed by @toger5.
+* Allow passing a signing function when setting up Rust crypto  ([#5483](https://github.com/matrix-org/matrix-js-sdk/pull/5483)). Contributed by @andybalaam.
+* Combine crypto-related `receiveSyncChanges` calls into one ([#5503](https://github.com/matrix-org/matrix-js-sdk/pull/5503)). Contributed by @kaylendog.
+* Log OAuth requests and responses ([#5506](https://github.com/matrix-org/matrix-js-sdk/pull/5506)). Contributed by @hughns.
+* Add support for key rotation participant limit ([#5486](https://github.com/matrix-org/matrix-js-sdk/pull/5486)). Contributed by @toger5.
+
+## 🐛 Bug Fixes
+
+* Treat an event as read if the user sent a later one ([#5525](https://github.com/matrix-org/matrix-js-sdk/pull/5525)). Contributed by @nathanael-h.
+* MatrixRTC: do not treat repeated local timeouts as unrecoverable ([#5518](https://github.com/matrix-org/matrix-js-sdk/pull/5518)). Contributed by @ara4n.
+* Don't fetch the client well-known when clientWellKnownPollPeriod is unset ([#5521](https://github.com/matrix-org/matrix-js-sdk/pull/5521)). Contributed by @langleyd.
+* Fix OAuth token revocation against a spec-compliant authorization server ([#5507](https://github.com/matrix-org/matrix-js-sdk/pull/5507)). Contributed by @hughns.
+
+
+Changes in [42.3.0](https://github.com/matrix-org/matrix-js-sdk/releases/tag/v42.3.0) (2026-09-01)
+==================================================================================================
+## ✨ Features
+
+* Don't treat Matrix-shaped errors as OAuth token refresh grant logouts ([#5473](https://github.com/matrix-org/matrix-js-sdk/pull/5473)). Contributed by @hughns.
+* Update MatrixRTCSession to increase push notification arrival time on mobile clients for element-call ([#5398](https://github.com/matrix-org/matrix-js-sdk/pull/5398)). Contributed by @escix.
+* Add sticky events support to sliding sync (MSC4480) ([#5458](https://github.com/matrix-org/matrix-js-sdk/pull/5458)). Contributed by @eleboucher.
+* Validate that an error from OAuth token refresh looks like an OAuth error before treating as logout ([#5472](https://github.com/matrix-org/matrix-js-sdk/pull/5472)). Contributed by @hughns.
+
+## 🐛 Bug Fixes
+
+* Make setExtendedProfileProperty not throw if the requested property isn't set ([#5484](https://github.com/matrix-org/matrix-js-sdk/pull/5484)). Contributed by @dbkr.
+* make sure `setDefaultKeyId` resolves even if no change is made ([#5485](https://github.com/matrix-org/matrix-js-sdk/pull/5485)). Contributed by @uhoreg.
+
+
+Changes in [42.2.0](https://github.com/matrix-org/matrix-js-sdk/releases/tag/v42.2.0) (2026-08-18)
+==================================================================================================
+## 🐛 Bug Fixes
+
+* Fix pre-initialization thread edits when target is known ([#5440](https://github.com/matrix-org/matrix-js-sdk/pull/5440)). Contributed by @basnijholt.
+* Fix package failing to load in Node ESM due to directory import ([#5460](https://github.com/matrix-org/matrix-js-sdk/pull/5460)). Contributed by @syphernl.
+
+
+Changes in [42.1.0](https://github.com/matrix-org/matrix-js-sdk/releases/tag/v42.1.0) (2026-08-04)
+==================================================================================================
+## 🦖 Deprecations
+
+* Remove support for MSC3391 \& MSC3852 ([#5446](https://github.com/matrix-org/matrix-js-sdk/pull/5446)). Contributed by @t3chguy.
+
+## ✨ Features
+
+* Allow passing a CA cert PEM when setting up Rust crypto ([#5443](https://github.com/matrix-org/matrix-js-sdk/pull/5443)). Contributed by @andybalaam.
+* Improve types for `/room_keys/version` requests ([#5419](https://github.com/matrix-org/matrix-js-sdk/pull/5419)). Contributed by @richvdh.
+
+## 🐛 Bug Fixes
+
+* Include existing data when updating user profile cache ([#5427](https://github.com/matrix-org/matrix-js-sdk/pull/5427)). Contributed by @dbkr.
+* Fix key backup cached event ordering ([#5281](https://github.com/matrix-org/matrix-js-sdk/pull/5281)). Contributed by @gumadeiras.
+
+
+Changes in [42.0.0](https://github.com/matrix-org/matrix-js-sdk/releases/tag/v42.0.0) (2026-07-21)
+==================================================================================================
+## 🚨 BREAKING CHANGES
+
+* Properly support Matrix v1.18 OAuth2 APIs ([#5390](https://github.com/matrix-org/matrix-js-sdk/pull/5390)). Contributed by @t3chguy.
+* Remove unused getContentUri ([#5400](https://github.com/matrix-org/matrix-js-sdk/pull/5400)). Contributed by @t3chguy.
+
+
+Changes in [41.9.0](https://github.com/matrix-org/matrix-js-sdk/releases/tag/v41.9.0) (2026-07-07)
+==================================================================================================
+## ✨ Features
+
+* Add method `CryptoApi.getUserCrossSigningKeys` ([#5389](https://github.com/matrix-org/matrix-js-sdk/pull/5389)). Contributed by @richvdh.
+
+## 🐛 Bug Fixes
+
+* Fix restarting delayed events via compatibility path in RoomWidgetClient ([#5380](https://github.com/matrix-org/matrix-js-sdk/pull/5380)). Contributed by @robintown.
+
+
+Changes in [41.8.0](https://github.com/matrix-org/matrix-js-sdk/releases/tag/v41.8.0) (2026-06-23)
+==================================================================================================
+## ✨ Features
+
+* MatrixRTC: Preserve original error as `cause` when wrapping in scheduler ([#5363](https://github.com/matrix-org/matrix-js-sdk/pull/5363)). Contributed by @fkwp.
+* Add mechanism to locally enforce MSC1763 retention rules ([#5353](https://github.com/matrix-org/matrix-js-sdk/pull/5353)). Contributed by @Half-Shot.
+
+## 🐛 Bug Fixes
+
+* Fall back to local indexeddb backend when worker fails to start ([#5361](https://github.com/matrix-org/matrix-js-sdk/pull/5361)). Contributed by @t3chguy.
+
+
+Changes in [41.7.0](https://github.com/matrix-org/matrix-js-sdk/releases/tag/v41.7.0) (2026-06-09)
+==================================================================================================
+## ✨ Features
+
+* MSC4140: use auth for delayed event management ([#5340](https://github.com/matrix-org/matrix-js-sdk/pull/5340)). Contributed by @AndrewFerr.
+
+## 🐛 Bug Fixes
+
+* [Backport staging] SECURITY: Update matrix-sdk-crypto-wasm to v18.3.1 ([#5356](https://github.com/matrix-org/matrix-js-sdk/pull/5356)). Contributed by @RiotRobot.
+* fix(MatrixRTCSession): replace no-arg .finally() with .then(fn, fn) to fix crash on React Native / Hermes ([#5307](https://github.com/matrix-org/matrix-js-sdk/pull/5307)). Contributed by @JeanLuX.
+
+
+Changes in [41.6.0](https://github.com/matrix-org/matrix-js-sdk/releases/tag/v41.6.0) (2026-05-26)
+==================================================================================================
+## 🐛 Bug Fixes
+
+* Throw sane error on completeLoginOnNewDevice IdP rejection ([#5321](https://github.com/matrix-org/matrix-js-sdk/pull/5321)). Contributed by @t3chguy.
+
+
+Changes in [41.5.0](https://github.com/matrix-org/matrix-js-sdk/releases/tag/v41.5.0) (2026-05-12)
+==================================================================================================
+## ✨ Features
+
+* MSC4108v2024 iteration and support for sign in on new device ([#5283](https://github.com/matrix-org/matrix-js-sdk/pull/5283)). Contributed by @t3chguy.
+* Enable encrypted history sharing by default ([#5300](https://github.com/matrix-org/matrix-js-sdk/pull/5300)). Contributed by @richvdh.
+* Restore functional `start` command ([#5298](https://github.com/matrix-org/matrix-js-sdk/pull/5298)). Contributed by @t3chguy.
+* Support stable identifiers for MSC4268 and MSC4287 ([#5299](https://github.com/matrix-org/matrix-js-sdk/pull/5299)). Contributed by @andybalaam.
+* Implement MSC4429: Profile Updates for Legacy Sync ([#5246](https://github.com/matrix-org/matrix-js-sdk/pull/5246)). Contributed by @Half-Shot.
+* Support stable identifiers for MSC4268 ([#5290](https://github.com/matrix-org/matrix-js-sdk/pull/5290)). Contributed by @andybalaam.
+
+
+Changes in [41.4.0](https://github.com/matrix-org/matrix-js-sdk/releases/tag/v41.4.0) (2026-04-28)
+==================================================================================================
+## ✨ Features
+
+* Handle secret pushing for key backups ([#5189](https://github.com/matrix-org/matrix-js-sdk/pull/5189)). Contributed by @uhoreg.
+* Add support for `m.recent_emoji` account data event ([#5280](https://github.com/matrix-org/matrix-js-sdk/pull/5280)). Contributed by @t3chguy.
+* Adapt LiveKit Identity hash calculation to latest MSC4195 update ([#5268](https://github.com/matrix-org/matrix-js-sdk/pull/5268)). Contributed by @fkwp.
+* Support the stable prefix for MSC4287 (key backup preference) ([#5258](https://github.com/matrix-org/matrix-js-sdk/pull/5258)). Contributed by @andybalaam.
+* Handle response\_mode=fragment in completeAuthorizationCodeGrant ([#5266](https://github.com/matrix-org/matrix-js-sdk/pull/5266)). Contributed by @t3chguy.
+* Allow generating OIDC URIs with response\_mode=fragment ([#5265](https://github.com/matrix-org/matrix-js-sdk/pull/5265)). Contributed by @t3chguy.
+* Expose `UserVerificationStatus.known` flag ([#5255](https://github.com/matrix-org/matrix-js-sdk/pull/5255)). Contributed by @richvdh.
+
+## 🐛 Bug Fixes
+
+* Allow oidc jwks\_uri to be omitted ([#5271](https://github.com/matrix-org/matrix-js-sdk/pull/5271)). Contributed by @t3chguy.
+
+
+Changes in [41.3.0](https://github.com/matrix-org/matrix-js-sdk/releases/tag/v41.3.0) (2026-04-07)
+==================================================================================================
+## 🐛 Bug Fixes
+
+* Rotate the current room key when we see a member leave ([#5231](https://github.com/matrix-org/matrix-js-sdk/pull/5231)). Contributed by @kaylendog.
+
+
+Changes in [41.2.0](https://github.com/matrix-org/matrix-js-sdk/releases/tag/v41.2.0) (2026-03-24)
+==================================================================================================
+## ✨ Features
+
+* Only share history if room history visibility is shared ([#5216](https://github.com/matrix-org/matrix-js-sdk/pull/5216)). Contributed by @kaylendog.
+* History sharing: resume key-bundle import on restart ([#5214](https://github.com/matrix-org/matrix-js-sdk/pull/5214)). Contributed by @richvdh.
+* Move `CryptoApi.shareRoomHistoryWithUser` to `CryptoBackend` ([#5218](https://github.com/matrix-org/matrix-js-sdk/pull/5218)). Contributed by @richvdh.
+
+
+Changes in [41.1.0](https://github.com/matrix-org/matrix-js-sdk/releases/tag/v41.1.0) (2026-03-10)
+==================================================================================================
+## ✨ Features
+
+* Throw a specific error when the backup decryption key does not match the public backup ([#5202](https://github.com/matrix-org/matrix-js-sdk/pull/5202)). Contributed by @andybalaam.
+* Update getUrlPreview to use /\_matrix/client/v1/media/preview\_url ([#5191](https://github.com/matrix-org/matrix-js-sdk/pull/5191)). Contributed by @Half-Shot.
+
+
+Changes in [41.0.0](https://github.com/matrix-org/matrix-js-sdk/releases/tag/v41.0.0) (2026-02-24)
+==================================================================================================
+## 🚨 BREAKING CHANGES
+
+* Add support for Matrix Spec v1.13 ([#5160](https://github.com/matrix-org/matrix-js-sdk/pull/5160)). Contributed by @t3chguy.
+
+## ✨ Features
+
+* Download room keys from backup prior to buliding historic room key bundles ([#5171](https://github.com/matrix-org/matrix-js-sdk/pull/5171)). Contributed by @kaylendog.
+* Add support for Matrix Spec v1.13 ([#5160](https://github.com/matrix-org/matrix-js-sdk/pull/5160)). Contributed by @t3chguy.
+* Add logging on MSC4108 DELETE request ([#5140](https://github.com/matrix-org/matrix-js-sdk/pull/5140)). Contributed by @reivilibre.
+* Add `m.invite_permission_config` account data type ([#5183](https://github.com/matrix-org/matrix-js-sdk/pull/5183)). Contributed by @richvdh.
+
+## 🐛 Bug Fixes
+
+* fix(relations): prevent stale m.replace from overriding newer edits ([#5192](https://github.com/matrix-org/matrix-js-sdk/pull/5192)). Contributed by @basnijholt.
+* Fix reactive display name disambiguation ([#5135](https://github.com/matrix-org/matrix-js-sdk/pull/5135)). Contributed by @aditya-cherukuru.
+* Fix empty string to room compatibility trick to only apply to m.call ([#5172](https://github.com/matrix-org/matrix-js-sdk/pull/5172)). Contributed by @toger5.
+
+
+Changes in [40.2.0](https://github.com/matrix-org/matrix-js-sdk/releases/tag/v40.2.0) (2026-02-10)
+==================================================================================================
+## 🦖 Deprecations
+
+* [MatrixRTC] Remove sending of deprecated `notify` event (we now use `m.rtc.notification`) ([#5167](https://github.com/matrix-org/matrix-js-sdk/pull/5167)). Contributed by @toger5.
+
+## ✨ Features
+
+* Use stable /auth\_metadata endpoint where homeserver supports v1.15 ([#5174](https://github.com/matrix-org/matrix-js-sdk/pull/5174)). Contributed by @hughns.
+* Support additional\_creators in upgradeRoom (MSC4289) ([#5173](https://github.com/matrix-org/matrix-js-sdk/pull/5173)). Contributed by @andybalaam.
+* [MatrixRTC] Minimal change to transition from "" to "ROOM" as the callId/slotId ([#5166](https://github.com/matrix-org/matrix-js-sdk/pull/5166)). Contributed by @toger5.
+* [MatrixRTC] Do not send the `livekit_alias` in sticky events ([#5165](https://github.com/matrix-org/matrix-js-sdk/pull/5165)). Contributed by @toger5.
+* Improve startup performance by using `promise.all` when processing rooms from sync ([#5095](https://github.com/matrix-org/matrix-js-sdk/pull/5095)). Contributed by @MidhunSureshR.
+* Add OAuthGrantType enum for OAuth 2.0 API grant types ([#5161](https://github.com/matrix-org/matrix-js-sdk/pull/5161)). Contributed by @hughns.
+* Add support for stable OAuth2.0 aware feature from MSC3824 ([#5159](https://github.com/matrix-org/matrix-js-sdk/pull/5159)). Contributed by @hughns.
+* Give RoomWidgetClient the ability to send and receive sticky events ([#5142](https://github.com/matrix-org/matrix-js-sdk/pull/5142)). Contributed by @robintown.
+
+## 🐛 Bug Fixes
+
+* [js sdk embedded/widget] Fix race where this.syncApi.injectRoomEvents was called before the syncApi is instantiated ([#5168](https://github.com/matrix-org/matrix-js-sdk/pull/5168)). Contributed by @toger5.
+* [MatrixRTC] Fix delayId not resetting on leave ([#5156](https://github.com/matrix-org/matrix-js-sdk/pull/5156)). Contributed by @toger5.
+
+
+Changes in [40.1.0](https://github.com/matrix-org/matrix-js-sdk/releases/tag/v40.1.0) (2026-01-27)
+==================================================================================================
+## 🦖 Deprecations
+
+* Deprecate unused `EventShieldReason` reason codes ([#5127](https://github.com/matrix-org/matrix-js-sdk/pull/5127)). Contributed by @richvdh.
+
+## ✨ Features
+
+* Add stable m.oauth UIA stage enum ([#5138](https://github.com/matrix-org/matrix-js-sdk/pull/5138)). Contributed by @hughns.
+* Add `MatrixEvent.getKeyForwardingUser` ([#5128](https://github.com/matrix-org/matrix-js-sdk/pull/5128)). Contributed by @richvdh.
+* Add types for (unstable) policy servers ([#5116](https://github.com/matrix-org/matrix-js-sdk/pull/5116)). Contributed by @turt2live.
+
+## 🐛 Bug Fixes
+
+* [Backport staging] Recalculate room name on loading members ([#5164](https://github.com/matrix-org/matrix-js-sdk/pull/5164)). Contributed by @RiotRobot.
+* Avoid rapidly retrying failed requests ([#5146](https://github.com/matrix-org/matrix-js-sdk/pull/5146)). Contributed by @andybalaam.
+* [matrixRTC] MatrixRTCSessions, add missing event reemission. ([#5144](https://github.com/matrix-org/matrix-js-sdk/pull/5144)). Contributed by @toger5.
+* Use normal base64 encoding for RTC backend identities ([#5129](https://github.com/matrix-org/matrix-js-sdk/pull/5129)). Contributed by @robintown.
+* export parseCallNotificationContent and isMyMembership from RTC types ([#5132](https://github.com/matrix-org/matrix-js-sdk/pull/5132)). Contributed by @Half-Shot.
+
+
+Changes in [40.0.0](https://github.com/matrix-org/matrix-js-sdk/releases/tag/v40.0.0) (2026-01-13)
+==================================================================================================
+## 🚨 BREAKING CHANGES
+
+* MatrixRTC Pseudonymous livekit identities ([#5110](https://github.com/matrix-org/matrix-js-sdk/pull/5110)). Contributed by @toger5.
+
+## 🦖 Deprecations
+
+* Mark `forwardingCurve25519KeyChain` as deprecated ([#5111](https://github.com/matrix-org/matrix-js-sdk/pull/5111)). Contributed by @richvdh.
+* Mark `IEventDecryptionResult` as deprecated ([#5112](https://github.com/matrix-org/matrix-js-sdk/pull/5112)). Contributed by @richvdh.
+
+## ✨ Features
+
+* Implement MSC4387: M\_SAFETY error ([#5107](https://github.com/matrix-org/matrix-js-sdk/pull/5107)). Contributed by @Half-Shot.
+* Implement \_unstable\_getRTCTransports for MSC4143 ([#5104](https://github.com/matrix-org/matrix-js-sdk/pull/5104)). Contributed by @Half-Shot.
+* Use `membershipID` for session events ([#5105](https://github.com/matrix-org/matrix-js-sdk/pull/5105)). Contributed by @toger5.
+
+## 🐛 Bug Fixes
+
+* Make MatrixRTC encryption key types narrower for TS 5.9 compatibility ([#5117](https://github.com/matrix-org/matrix-js-sdk/pull/5117)). Contributed by @robintown.
+* Re-check outgoing requests after processing them ([#5109](https://github.com/matrix-org/matrix-js-sdk/pull/5109)). Contributed by @andybalaam.
+* Make token refresher init itself lazily ([#5106](https://github.com/matrix-org/matrix-js-sdk/pull/5106)). Contributed by @dbkr.
+
+
+Changes in [39.4.0](https://github.com/matrix-org/matrix-js-sdk/releases/tag/v39.4.0) (2025-12-16)
+==================================================================================================
+## ✨ Features
+
+* Import room key bundles received after invite. ([#5080](https://github.com/matrix-org/matrix-js-sdk/pull/5080)). Contributed by @kaylendog.
+
+## 🐛 Bug Fixes
+
+* Allow msc4354\_sticky\_key to be optional on sticky events. ([#5073](https://github.com/matrix-org/matrix-js-sdk/pull/5073)). Contributed by @Half-Shot.
+* Handle all response fields from /context API being optional ([#5089](https://github.com/matrix-org/matrix-js-sdk/pull/5089)). Contributed by @t3chguy.
+
+
+Changes in [39.3.0](https://github.com/matrix-org/matrix-js-sdk/releases/tag/v39.3.0) (2025-12-02)
+==================================================================================================
+## 🐛 Bug Fixes
+
+* Re-add truthy check on room name/avatar/alias events ([#5081](https://github.com/matrix-org/matrix-js-sdk/pull/5081)). Contributed by @t3chguy.
+* Fix invalid state events corrupting room objects ([#5078](https://github.com/matrix-org/matrix-js-sdk/pull/5078)). Contributed by @t3chguy.
+
+
+Changes in [39.2.0](https://github.com/matrix-org/matrix-js-sdk/releases/tag/v39.2.0) (2025-11-18)
+==================================================================================================
+## ✨ Features
+
+* Delayed event management: split endpoints, no auth ([#5066](https://github.com/matrix-org/matrix-js-sdk/pull/5066)). Contributed by @AndrewFerr.
+* do not set cache in authenticated fetch ([#5020](https://github.com/matrix-org/matrix-js-sdk/pull/5020)). Contributed by @pkuzco.
+
+## 🐛 Bug Fixes
+
+* Fix media switching during legacy calls ([#5069](https://github.com/matrix-org/matrix-js-sdk/pull/5069)). Contributed by @langleyd.
+
+
 Changes in [39.1.2](https://github.com/matrix-org/matrix-js-sdk/releases/tag/v39.1.2) (2025-11-04)
 ==================================================================================================
 Re-release of v39.1.0 to fix npm publishing workflow

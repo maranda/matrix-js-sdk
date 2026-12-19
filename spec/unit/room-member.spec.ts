@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-import fetchMock from "fetch-mock-jest";
+import fetchMock from "@fetch-mock/vitest";
 
 import * as utils from "../test-utils/test-utils";
 import { RoomMember, RoomMemberEvent } from "../../src/models/room-member";
@@ -26,6 +26,7 @@ import {
     UNSTABLE_MSC2666_MUTUAL_ROOMS,
     UNSTABLE_MSC2666_QUERY_MUTUAL_ROOMS,
     UNSTABLE_MSC2666_SHARED_ROOMS,
+    STABLE_MSC2666_QUERY_MUTUAL_ROOMS,
 } from "../../src";
 import { KnownMembership } from "../../src/@types/membership";
 
@@ -110,7 +111,7 @@ describe("RoomMember", function () {
         });
 
         it("should emit when power level set", function () {
-            const onEmit = jest.fn();
+            const onEmit = vi.fn();
             member.on(RoomMemberEvent.PowerLevel, onEmit);
 
             const aMatrixEvent = new MatrixEvent();
@@ -120,7 +121,7 @@ describe("RoomMember", function () {
         });
 
         it("should not emit if new power level is the same", function () {
-            const onEmit = jest.fn();
+            const onEmit = vi.fn();
             member.on(RoomMemberEvent.PowerLevel, onEmit);
 
             const aMatrixEvent = new MatrixEvent();
@@ -447,7 +448,6 @@ describe("MutualRooms", () => {
     beforeEach(async () => {
         // anything that we don't have a specific matcher for silently returns a 404
         fetchMock.catch(404);
-        fetchMock.config.warnOnFallback = true;
 
         client = createClient({
             baseUrl: HS_URL,
@@ -458,8 +458,7 @@ describe("MutualRooms", () => {
     });
 
     afterEach(async () => {
-        await client.stopClient();
-        fetchMock.mockReset();
+        client.stopClient();
     });
 
     function enableFeature(feature: string) {
@@ -476,8 +475,8 @@ describe("MutualRooms", () => {
     it("supports the initial MSC version (shared rooms)", async () => {
         enableFeature(UNSTABLE_MSC2666_SHARED_ROOMS);
 
-        fetchMock.get("express:/_matrix/client/unstable/uk.half-shot.msc2666/user/shared_rooms/:user_id", (rawUrl) => {
-            const segments = rawUrl.split("/");
+        fetchMock.get("express:/_matrix/client/unstable/uk.half-shot.msc2666/user/shared_rooms/:user_id", (callLog) => {
+            const segments = callLog.url.split("/");
             const lastSegment = decodeURIComponent(segments[segments.length - 1]);
 
             expect(lastSegment).toEqual(QUERIED_USER);
@@ -487,7 +486,7 @@ describe("MutualRooms", () => {
             };
         });
 
-        const rooms = await client._unstable_getSharedRooms(QUERIED_USER);
+        const rooms = await client.getMutualRooms(QUERIED_USER);
 
         expect(rooms).toEqual(["!test:example.com"]);
     });
@@ -495,8 +494,8 @@ describe("MutualRooms", () => {
     it("supports the renaming MSC version (mutual rooms)", async () => {
         enableFeature(UNSTABLE_MSC2666_MUTUAL_ROOMS);
 
-        fetchMock.get("express:/_matrix/client/unstable/uk.half-shot.msc2666/user/mutual_rooms/:user_id", (rawUrl) => {
-            const segments = rawUrl.split("/");
+        fetchMock.get("express:/_matrix/client/unstable/uk.half-shot.msc2666/user/mutual_rooms/:user_id", (callLog) => {
+            const segments = callLog.url.split("/");
             const lastSegment = decodeURIComponent(segments[segments.length - 1]);
 
             expect(lastSegment).toEqual(QUERIED_USER);
@@ -506,19 +505,32 @@ describe("MutualRooms", () => {
             };
         });
 
-        const rooms = await client._unstable_getSharedRooms(QUERIED_USER);
+        const rooms = await client.getMutualRooms(QUERIED_USER);
 
         expect(rooms).toEqual(["!test2:example.com"]);
     });
 
-    describe("can work the latest MSC version (query mutual rooms)", () => {
+    describe.each([
+        {
+            feature: UNSTABLE_MSC2666_QUERY_MUTUAL_ROOMS,
+            path: "/_matrix/client/unstable/uk.half-shot.msc2666/user/mutual_rooms",
+            requestTokenParam: "batch_token",
+            responseTokenField: "next_batch_token",
+        },
+        {
+            feature: STABLE_MSC2666_QUERY_MUTUAL_ROOMS,
+            path: "/_matrix/client/v1/mutual_rooms",
+            requestTokenParam: "from",
+            responseTokenField: "next_batch",
+        },
+    ])("can work with $path", ({ feature, path, requestTokenParam, responseTokenField }) => {
         beforeEach(() => {
-            enableFeature(UNSTABLE_MSC2666_QUERY_MUTUAL_ROOMS);
+            enableFeature(feature);
         });
 
         it("works with a simple response", async () => {
-            fetchMock.get("express:/_matrix/client/unstable/uk.half-shot.msc2666/user/mutual_rooms", (rawUrl) => {
-                const url = new URL(rawUrl);
+            fetchMock.get(`express:${path}`, (callLog) => {
+                const url = new URL(callLog.url);
 
                 expect(url.searchParams.get("user_id")).toEqual(QUERIED_USER);
 
@@ -527,18 +539,18 @@ describe("MutualRooms", () => {
                 };
             });
 
-            const rooms = await client._unstable_getSharedRooms(QUERIED_USER);
+            const rooms = await client.getMutualRooms(QUERIED_USER);
 
             expect(rooms).toEqual(["!test3:example.com"]);
         });
 
         it("works with a paginated response", async () => {
-            fetchMock.get("express:/_matrix/client/unstable/uk.half-shot.msc2666/user/mutual_rooms", (rawUrl) => {
-                const url = new URL(rawUrl);
+            fetchMock.get(`express:${path}`, (callLog) => {
+                const url = new URL(callLog.url);
 
                 expect(url.searchParams.get("user_id")).toEqual(QUERIED_USER);
 
-                const token = url.searchParams.get("batch_token");
+                const token = url.searchParams.get(requestTokenParam);
 
                 if (token == "yahaha") {
                     return {
@@ -547,12 +559,12 @@ describe("MutualRooms", () => {
                 } else {
                     return {
                         joined: ["!rock:example.com"],
-                        next_batch_token: "yahaha",
+                        [responseTokenField]: "yahaha",
                     };
                 }
             });
 
-            const rooms = await client._unstable_getSharedRooms(QUERIED_USER);
+            const rooms = await client.getMutualRooms(QUERIED_USER);
 
             expect(rooms).toEqual(["!rock:example.com", "!korok:example.com"]);
         });

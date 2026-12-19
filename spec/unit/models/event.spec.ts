@@ -14,9 +14,16 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-import { type MockedObject } from "jest-mock";
+import { type MockedObject } from "vitest";
 
-import { type IContent, MatrixEvent, MatrixEventEvent } from "../../../src/models/event";
+import {
+    type IContent,
+    isValidStickyDuration,
+    isValidStickyTtl,
+    MatrixEvent,
+    MatrixEventEvent,
+    MAX_STICKY_DURATION_MS,
+} from "../../../src/models/event";
 import { emitPromise } from "../../test-utils/test-utils";
 import {
     type IAnnotatedPushRule,
@@ -159,7 +166,7 @@ describe("MatrixEvent", () => {
 
             // Then it disappears from the thread and appears in the main timeline
             expect(ev.threadRootId).toBeUndefined();
-            expect(mainTimelineLiveEventIds(room)).toEqual([threadRoot.getId(), ev.getId()]);
+            expect(mainTimelineLiveEventIds(room)).toEqual([threadRoot.getId(), ev.getId(), redaction.getId()]);
             expect(threadLiveEventIds(room, 0)).not.toContain(ev.getId());
         });
 
@@ -183,7 +190,12 @@ describe("MatrixEvent", () => {
 
             // Then the reaction moves into the main timeline
             expect(reaction.threadRootId).toBeUndefined();
-            expect(mainTimelineLiveEventIds(room)).toEqual([threadRoot.getId(), ev.getId(), reaction.getId()]);
+            expect(mainTimelineLiveEventIds(room)).toEqual([
+                threadRoot.getId(),
+                ev.getId(),
+                reaction.getId(),
+                redaction.getId(),
+            ]);
             expect(threadLiveEventIds(room, 0)).not.toContain(reaction.getId());
         });
 
@@ -207,7 +219,12 @@ describe("MatrixEvent", () => {
 
             // Then the edit moves into the main timeline
             expect(edit.threadRootId).toBeUndefined();
-            expect(mainTimelineLiveEventIds(room)).toEqual([threadRoot.getId(), ev.getId(), edit.getId()]);
+            expect(mainTimelineLiveEventIds(room)).toEqual([
+                threadRoot.getId(),
+                ev.getId(),
+                edit.getId(),
+                redaction.getId(),
+            ]);
             expect(threadLiveEventIds(room, 0)).not.toContain(edit.getId());
         });
 
@@ -245,6 +262,7 @@ describe("MatrixEvent", () => {
                 reply1.getId(),
                 reply2.getId(),
                 reaction.getId(),
+                redaction.getId(),
             ]);
             expect(threadLiveEventIds(room, 0)).not.toContain(reply1.getId());
             expect(threadLiveEventIds(room, 0)).not.toContain(reply2.getId());
@@ -253,9 +271,9 @@ describe("MatrixEvent", () => {
 
         function createMockClient(): MatrixClient {
             return {
-                supportsThreads: jest.fn().mockReturnValue(true),
-                decryptEventIfNeeded: jest.fn().mockReturnThis(),
-                getUserId: jest.fn().mockReturnValue("@user:server"),
+                supportsThreads: vi.fn().mockReturnValue(true),
+                decryptEventIfNeeded: vi.fn().mockReturnThis(),
+                getUserId: vi.fn().mockReturnValue("@user:server"),
             } as unknown as MockedObject<MatrixClient>;
         }
 
@@ -330,6 +348,7 @@ describe("MatrixEvent", () => {
 
         function createRedaction(redactedEventid: string): MatrixEvent {
             return new MatrixEvent({
+                event_id: `$redact-${redactedEventid}`,
                 type: "m.room.redaction",
                 redacts: redactedEventid,
             });
@@ -362,6 +381,7 @@ describe("MatrixEvent", () => {
     });
 
     describe("applyVisibilityEvent", () => {
+        // eslint-disable-next-line @vitest/expect-expect
         it("should emit VisibilityChange if a change was made", async () => {
             const ev = new MatrixEvent({
                 type: "m.room.message",
@@ -392,12 +412,12 @@ describe("MatrixEvent", () => {
         });
 
         it("should report unknown decryption errors", async () => {
-            const decryptionListener = jest.fn();
+            const decryptionListener = vi.fn();
             encryptedEvent.addListener(MatrixEventEvent.Decrypted, decryptionListener);
 
             const testError = new Error("test error");
             const crypto = {
-                decryptEvent: jest.fn().mockRejectedValue(testError),
+                decryptEvent: vi.fn().mockRejectedValue(testError),
             } as unknown as CryptoBackend;
 
             await encryptedEvent.attemptDecryption(crypto);
@@ -416,12 +436,12 @@ describe("MatrixEvent", () => {
         });
 
         it("should report known decryption errors", async () => {
-            const decryptionListener = jest.fn();
+            const decryptionListener = vi.fn();
             encryptedEvent.addListener(MatrixEventEvent.Decrypted, decryptionListener);
 
             const testError = new DecryptionError(DecryptionFailureCode.MEGOLM_UNKNOWN_INBOUND_SESSION_ID, "uisi");
             const crypto = {
-                decryptEvent: jest.fn().mockRejectedValue(testError),
+                decryptEvent: vi.fn().mockRejectedValue(testError),
             } as unknown as CryptoBackend;
 
             await encryptedEvent.attemptDecryption(crypto);
@@ -443,7 +463,7 @@ describe("MatrixEvent", () => {
 
         it(`should report "DecryptionError: The sender has disabled encrypting to unverified devices."`, async () => {
             const crypto = {
-                decryptEvent: jest
+                decryptEvent: vi
                     .fn()
                     .mockRejectedValue(
                         new DecryptionError(
@@ -467,10 +487,10 @@ describe("MatrixEvent", () => {
         });
 
         it("should retry decryption if a retry is queued", async () => {
-            const eventAttemptDecryptionSpy = jest.spyOn(encryptedEvent, "attemptDecryption");
+            const eventAttemptDecryptionSpy = vi.spyOn(encryptedEvent, "attemptDecryption");
 
             const crypto = {
-                decryptEvent: jest
+                decryptEvent: vi
                     .fn()
                     .mockImplementationOnce(() => {
                         // schedule a second decryption attempt while
@@ -512,7 +532,7 @@ describe("MatrixEvent", () => {
             });
 
             const crypto = {
-                decryptEvent: jest.fn().mockImplementationOnce(() => {
+                decryptEvent: vi.fn().mockImplementationOnce(() => {
                     return Promise.resolve<EventDecryptionResult>({
                         clearEvent: {
                             type: "m.room.message",
@@ -615,10 +635,24 @@ describe("MatrixEvent", () => {
             },
         };
         try {
-            jest.useFakeTimers();
-            jest.setSystemTime(50);
+            vi.useFakeTimers();
+            vi.setSystemTime(50);
             // Prefer unsigned
             expect(new MatrixEvent({ ...evData } satisfies IStickyEvent).unstableStickyExpiresAt).toEqual(5050);
+            // The TTL is capped to the spec limit
+            expect(
+                new MatrixEvent({
+                    ...evData,
+                    unsigned: { msc4354_sticky_duration_ttl_ms: MAX_STICKY_DURATION_MS * 10 },
+                } satisfies IStickyEvent).unstableStickyExpiresAt,
+            ).toEqual(50 + MAX_STICKY_DURATION_MS);
+            // A TTL of 0 means already expired.
+            expect(
+                new MatrixEvent({
+                    ...evData,
+                    unsigned: { msc4354_sticky_duration_ttl_ms: 0 },
+                } satisfies IStickyEvent).unstableStickyExpiresAt,
+            ).toEqual(50);
             // Fall back to `duration_ms`
             expect(
                 new MatrixEvent({ ...evData, unsigned: undefined } satisfies IStickyEvent).unstableStickyExpiresAt,
@@ -628,9 +662,52 @@ describe("MatrixEvent", () => {
                 new MatrixEvent({ ...evData, unsigned: undefined, origin_server_ts: 5000 } satisfies IStickyEvent)
                     .unstableStickyExpiresAt,
             ).toEqual(1050);
+            // Fall back to `duration_ms` if the TTL is malformed
+            for (const ttl of [-1, 1.5, "5000", null]) {
+                expect(
+                    new MatrixEvent({ ...evData, unsigned: { msc4354_sticky_duration_ttl_ms: ttl as any } })
+                        .unstableStickyExpiresAt,
+                ).toEqual(1050);
+            }
         } finally {
-            jest.useRealTimers();
+            vi.useRealTimers();
         }
+    });
+
+    it.each([0, -1000, 1.5, NaN, Infinity, "600000", true, null])(
+        "should not treat an event with sticky duration %s as sticky",
+        (duration) => {
+            const event = new MatrixEvent({
+                event_id: "$event_id",
+                type: "org.example.any_type",
+                content: {},
+                sender: "@alice:example.org",
+                origin_server_ts: 50,
+                msc4354_sticky: { duration_ms: duration as any },
+            });
+            expect(event.unstableStickyInfo).toBeUndefined();
+            expect(event.unstableStickyExpiresAt).toBeUndefined();
+        },
+    );
+});
+
+describe("isValidStickyDuration", () => {
+    it.each([1, 1000, MAX_STICKY_DURATION_MS + 1])("accepts %s", (value) => {
+        expect(isValidStickyDuration(value)).toBe(true);
+    });
+
+    it.each([0, -1, 1.5, NaN, Infinity, "1000", true, null, undefined])("rejects %s", (value) => {
+        expect(isValidStickyDuration(value)).toBe(false);
+    });
+});
+
+describe("isValidStickyTtl", () => {
+    it.each([0, 1, 1000, MAX_STICKY_DURATION_MS + 1])("accepts %s", (value) => {
+        expect(isValidStickyTtl(value)).toBe(true);
+    });
+
+    it.each([-1, 1.5, NaN, Infinity, "1000", true, null, undefined])("rejects %s", (value) => {
+        expect(isValidStickyTtl(value)).toBe(false);
     });
 });
 
@@ -644,6 +721,7 @@ function mainTimelineLiveEventIds(room: Room): Array<string> {
 function threadLiveEventIds(room: Room, threadIndex: number): Array<string> {
     return room
         .getThreads()
+        // oxlint-disable-next-line no-unexpected-multiline - weird interplay with oxfmt & oxlint
         [threadIndex].getUnfilteredTimelineSet()
         .getLiveTimeline()
         .getEvents()

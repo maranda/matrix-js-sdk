@@ -15,15 +15,16 @@ limitations under the License.
 */
 
 import type { ISignatures } from "./signed.ts";
+import type { EventDecryptionResult } from "../common-crypto/CryptoBackend.ts";
 
 // Backwards compatible re-export
-export type { EventDecryptionResult as IEventDecryptionResult } from "../common-crypto/CryptoBackend.ts";
+/** @deprecated This is an internal type and should not be used. */
+type IEventDecryptionResult = EventDecryptionResult;
+export type { IEventDecryptionResult };
 
 interface Extensible {
     [key: string]: any;
 }
-
-/* eslint-disable camelcase */
 
 /** The result of a call to {@link crypto-api!CryptoApi.exportRoomKeys} */
 export interface IMegolmSessionData extends Extensible {
@@ -43,16 +44,14 @@ export interface IMegolmSessionData extends Extensible {
     untrusted?: boolean;
 }
 
-/* eslint-enable camelcase */
-
 /** the type of the `device_keys` parameter on `/_matrix/client/v3/keys/upload`
  *
  * @see https://spec.matrix.org/v1.5/client-server-api/#post_matrixclientv3keysupload
  */
 export interface IDeviceKeys {
     algorithms: Array<string>;
-    device_id: string; // eslint-disable-line camelcase
-    user_id: string; // eslint-disable-line camelcase
+    device_id: string;
+    user_id: string;
     keys: Record<string, string>;
     signatures?: ISignatures;
 }
